@@ -1,0 +1,90 @@
+application:
+  name: sngvy-intel
+  environment: development
+http:
+  address: 0.0.0.0:8097
+  read_timeout: 10s
+  write_timeout: 15s
+  shutdown_timeout: 20s
+database:
+  path: /app/data/sngvy-intel.db
+redis:
+  address: redis:6379
+  password_env: REDIS_PASSWORD
+  db: 0
+  namespace: sngvy-intel
+queue:
+  concurrency: 2
+  max_retry: 8
+  retry_delay: 5s
+github:
+  api_url: https://api.github.com
+  token_env: GITHUB_TOKEN
+  request_timeout: 30s
+  per_page: 100
+  repos:
+    - owner: sngvy
+      name: NLBInstaller
+      branch: auto
+      profile: network
+    - owner: sngvy
+      name: EthOptimizer
+      branch: auto
+      profile: system
+    - owner: sngvy
+      name: RussianSubnetsHandbook
+      branch: auto
+      profile: network-intel
+    - owner: sngvy
+      name: VPSCleanupInstaller
+      branch: auto
+      profile: system
+    - owner: sngvy
+      name: AntiScanner
+      branch: auto
+      profile: security
+    - owner: sngvy
+      name: TORGuardInstaller
+      branch: auto
+      profile: security
+    - owner: sngvy
+      name: IPSUMInstaller
+      branch: auto
+      profile: network-intel
+    - owner: sngvy
+      name: TCPOptimizer
+      branch: auto
+      profile: network
+    - owner: sngvy
+      name: SpamhausBlocker
+      branch: auto
+      profile: threat-intel
+    - owner: dotX12
+      name: traffic-guard
+      branch: auto
+      profile: traffic-guard-upstream
+    - owner: sngvy
+      name: traffic-guard
+      branch: auto
+      profile: traffic-guard-fork
+      upstream: dotX12/traffic-guard
+    - owner: sngvy
+      name: OOMProtector
+      branch: auto
+      profile: system
+    - owner: sngvy
+      name: BitBlockerInstaller
+      branch: auto
+      profile: network-security
+telegram:
+  enabled: false
+  token_env: TELEGRAM_BOT_TOKEN
+  allowed_user_ids: []
+  allowed_chat_ids: []
+  poll_timeout: 25s
+publisher:
+  staging_dir: /app/output/crowdsec-staging
+  enabled: true
+  production_publish_enabled: false
+logging:
+  level: info

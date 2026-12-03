@@ -1,0 +1,95 @@
+version: 1
+repositories:
+  - owner: sngvy
+    name: NLBInstaller
+    branch: auto
+    profile: network
+    include: ["**/*.sh", "**/*.conf", "**/*.yaml", "**/*.yml", "**/*.md"]
+    exclude: ["vendor/**", "node_modules/**", "*.lock"]
+    semantics: network-configuration
+  - owner: sngvy
+    name: EthOptimizer
+    branch: auto
+    profile: system
+    include: ["**/*.sh", "**/*.py", "**/*.conf", "**/*.md"]
+    exclude: ["vendor/**", "*.lock"]
+    semantics: system-tuning-no-assumed-ioc
+  - owner: sngvy
+    name: RussianSubnetsHandbook
+    branch: auto
+    profile: russian-network-ranges
+    include: ["**/*.txt", "**/*.list", "**/*.csv", "**/*.json", "**/*.yaml", "**/*.yml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: geographic-reference-not-malicious
+    outputs: ["network-ranges-ipv4", "network-ranges-ipv6"]
+  - owner: sngvy
+    name: VPSCleanupInstaller
+    branch: auto
+    profile: system
+    include: ["**/*.sh", "**/*.py", "**/*.conf", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: system-maintenance-no-assumed-ioc
+  - owner: sngvy
+    name: AntiScanner
+    branch: auto
+    profile: scanner-candidates
+    include: ["**/*.sh", "**/*.py", "**/*.txt", "**/*.list", "**/*.json", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: candidate-only-requires-corroboration
+  - owner: sngvy
+    name: TORGuardInstaller
+    branch: auto
+    profile: security
+    include: ["**/*.sh", "**/*.conf", "**/*.yaml", "**/*.yml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: inspect-behavior-before-classification
+  - owner: sngvy
+    name: IPSUMInstaller
+    branch: auto
+    profile: network-ranges
+    include: ["**/*.sh", "**/*.txt", "**/*.list", "**/*.json", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: preserve-source-and-range-purpose
+  - owner: sngvy
+    name: TCPOptimizer
+    branch: auto
+    profile: network
+    include: ["**/*.sh", "**/*.conf", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: network-tuning-no-assumed-ioc
+  - owner: sngvy
+    name: SpamhausBlocker
+    branch: auto
+    profile: spamhaus-outbound
+    include: ["**/*.sh", "**/*.txt", "**/*.list", "**/*.json", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: outbound-destination-intelligence
+  - owner: dotX12
+    name: traffic-guard
+    branch: auto
+    profile: traffic-guard-upstream
+    include: ["**/*.go", "**/*.py", "**/*.sh", "**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
+    exclude: ["vendor/**", "node_modules/**"]
+    semantics: upstream-reference
+  - owner: sngvy
+    name: traffic-guard
+    branch: auto
+    profile: traffic-guard-fork
+    upstream: dotX12/traffic-guard
+    include: ["**/*.go", "**/*.py", "**/*.sh", "**/*.yaml", "**/*.yml", "**/*.json", "**/*.md"]
+    exclude: ["vendor/**", "node_modules/**"]
+    semantics: fork-own-contribution-and-upstream-diff
+  - owner: sngvy
+    name: OOMProtector
+    branch: auto
+    profile: system
+    include: ["**/*.sh", "**/*.py", "**/*.conf", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: system-memory-protection-no-assumed-ioc
+  - owner: sngvy
+    name: BitBlockerInstaller
+    branch: auto
+    profile: bittorrent-network
+    include: ["**/*.sh", "**/*.py", "**/*.conf", "**/*.json", "**/*.yaml", "**/*.md"]
+    exclude: ["vendor/**"]
+    semantics: distinguish-peer-dht-bootstrap-and-flow; no-auto-malicious-classification

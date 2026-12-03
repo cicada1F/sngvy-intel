@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+/data/**
+!/data/.gitkeep
+/logs/**
+!/logs/.gitkeep
+/output/**
+!/output/.gitkeep
+/backups/**
+!/backups/.gitkeep
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,30 @@
+# DATABASE_SPEC — SQLite source of truth
+
+Status: target contract. Existing v1 schema is an initial subset and requires forward-only migrations.
+
+## Rules
+
+SQLite is the durable source of truth. WAL mode, foreign keys, busy timeout, one writer transaction at a time, bounded connection pool. Backups use SQLite online backup or `VACUUM INTO`; never copy a live WAL database with a plain file copy. Store UTC RFC3339Nano timestamps. IDs are stable UUID/ULID strings where externally exposed. Do not mutate historical facts; append observations and project current state separately.
+
+## Required logical tables
+
+- `schema_migrations` — ordered migration version/checksum/applied timestamp.
+- `repositories`, `repository_profiles`, `repository_relations` — 13 roots, manifest version, branch, profile, upstream/fork links.
+- `commits`, `commit_parents`, `file_snapshots`, `file_observations` — immutable commit/file history, SHA-256, Git blob SHA, size, state, commit and observed time. Large content stored by content hash.
+- `analysis_runs`, `findings`, `finding_events` — analyzer version/profile, deterministic finding key, classification history.
+- `indicators`, `indicator_observations`, `provenance`, `indicator_relationships` — normalized typed value, direction, confidence, first/last observed, source and commit provenance. Deduplication must not discard source rows.
+- `network_ranges` — geography/reference ranges kept separate from malicious indicators.
+- `jobs`, `job_events`, `outbox`, `idempotency_keys`, `worker_leases` — durable queue control plane.
+- `hub_assets`, `hub_asset_versions`, `hub_dependencies`, `hub_sync_runs`, `staging_artifacts` — full catalogue history and local output checksums.
+- `external_events`, `source_cursors` — Maltrail/RemnaAdmin read-only integration cursors and deduplicated observations.
+- `telegram_users`, `telegram_roles`, `telegram_sessions`, `action_requests`, `action_approvals`, `callback_tokens` — access and approval records; store token hashes, not plaintext.
+- `audit_log` — append-only actor/action/target/parameters/result/correlation.
+- `backup_runs`, `notification_outbox`, `notification_deliveries`, `worker_heartbeats`.
+
+## Invariants and indexes
+
+Foreign keys enabled. Unique constraints on repository owner/name, repository+commit SHA, repository+path+commit, source event identity, indicator canonical key, provenance tuple, task idempotency key and callback token hash. Index time-series queries by observed_at; indicators by kind/value/direction; jobs by state/updated_at; outbox by state/next_attempt_at; files by repo/path/commit. Never use `INSERT OR REPLACE` for historical records because it deletes/recreates rows. Use append-only inserts and explicit current-state projections.
+
+## Retention
+
+No automatic deletion of commits, indicator provenance, job/audit events or action approvals in the initial release. Cache and raw external event retention may be bounded only by explicit policy, with summary/hash retained. Backups have independent retention and verification. Retention must never delete source evidence needed by an indicator.

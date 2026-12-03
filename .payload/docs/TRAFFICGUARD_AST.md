@@ -13,7 +13,8 @@ vulnerability, or enforcement verdict.
 3. The AST stage reads only `.go` paths and only blob SHAs already recorded in
    `repository_comparisons`. It never fetches a mutable branch head.
 4. Symbols, call sites, call edges, imports, content hashes, parser diagnostics,
-   and path-local deltas are persisted in SQLite migration 10.
+   and path-local deltas are persisted in SQLite migration 10. Calls inside
+   function literals are attributed to stable line-scoped closure identities.
 5. A syntax error is persisted as an incomplete parse. Partial facts remain
    available for investigation, but the row is never marked parse-complete.
 

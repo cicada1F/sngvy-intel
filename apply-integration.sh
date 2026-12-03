@@ -12,22 +12,28 @@ from pathlib import Path
 store = Path("internal/store/store.go").read_text()
 worker = Path("internal/worker/worker.go").read_text()
 readme = Path("README.md").read_text()
+dockerfile = Path("Dockerfile").read_text()
 if "VALUES(9,?)" not in store or "return err" not in store:
     raise SystemExit("ERROR: migration-9 anchor not found; no files changed.")
 if "AnalyzeTrafficGuardComparison(ctx, h.Store.DB)" not in worker:
     raise SystemExit("ERROR: TrafficGuard worker anchor not found; no files changed.")
-if "development overlay for the missing `0.1.7-dev` source tree" not in readme:
-    raise SystemExit("ERROR: README status anchor not found; no files changed.")
+if not readme.strip():
+    raise SystemExit("ERROR: README.md is empty; no files changed.")
+if "FROM golang:1.23-alpine AS build" not in dockerfile:
+    raise SystemExit("ERROR: expected Go 1.23 Docker builder anchor not found; no files changed.")
+if "FROM alpine:3.21" not in dockerfile:
+    raise SystemExit("ERROR: expected Alpine 3.21 runtime anchor not found; no files changed.")
 PY_PREFLIGHT
 BACKUP="${TMPDIR:-/tmp}/sngvy-intel-pre-ast-integration-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$BACKUP"
-cp go.mod internal/store/store.go internal/worker/worker.go VERSION README.md "$BACKUP/"
+cp go.mod Dockerfile internal/store/store.go internal/worker/worker.go VERSION README.md "$BACKUP/"
 for path in internal/analysis/trafficguard_ast.go internal/analysis/trafficguard_ast_test.go internal/store/trafficguard_ast.go internal/store/trafficguard_ast_test.go internal/trafficguardast/analyzer.go internal/trafficguardast/analyzer_test.go docs/TRAFFICGUARD_AST.md .github/workflows/ci.yml; do
   if [[ -f "$path" ]]; then mkdir -p "$BACKUP/$(dirname "$path")"; cp "$path" "$BACKUP/$path"; fi
 done
 echo "Backups: $BACKUP"
 cp sngvy-intel/go.mod go.mod
 sed -i 's/^go 1\.23\.0$/go 1.27.4/' go.mod
+cp "$PAYLOAD/Dockerfile" Dockerfile
 mkdir -p internal/analysis internal/store internal/trafficguardast docs .github/workflows
 cp "$PAYLOAD/internal/analysis/trafficguard_ast.go" internal/analysis/
 cp "$PAYLOAD/internal/analysis/trafficguard_ast_test.go" internal/analysis/
@@ -73,10 +79,12 @@ readme = Path("README.md")
 s = readme.read_text()
 old_status = "**Status:** development overlay for the missing `0.1.7-dev` source tree. This is not a full `sngvy-intel` release and is not wired into the application's SQLite schema, workers, API, or CrowdSec staging pipeline."
 new_status = "**Status:** `0.1.8-dev` development integration candidate. The TrafficGuard Go AST stage is wired into the analysis worker and SQLite migration 10. This remains a development build; it is not production-ready and does not trigger enforcement actions."
-if old_status not in s: raise SystemExit("ERROR: README status anchor not found")
-s = s.replace(old_status, new_status, 1)
+if old_status in s:
+    s = s.replace(old_status, new_status, 1)
 s = s.replace("gofmt -w ./cmd ./internal", "gofmt -w $(find cmd internal -type f -name \"*.go\")")
-s += "\n\n## Integrated TrafficGuard AST stage\n\nSee `docs/TRAFFICGUARD_AST.md` for the data model, pinned-blob behavior, migration 10, idempotency, and analysis limits. The existing lexical analyzer remains enabled; AST observations are an additional layer.\n"
+section = "## Integrated TrafficGuard AST stage"
+if section not in s:
+    s += "\n\n## Integrated TrafficGuard AST stage\n\nSee `docs/TRAFFICGUARD_AST.md` for the data model, pinned-blob behavior, migration 10, idempotency, and analysis limits. The existing lexical analyzer remains enabled; AST observations are an additional layer.\n"
 readme.write_text(s)
 Path("VERSION").write_text("0.1.8-dev-integration-candidate\n")
 PY

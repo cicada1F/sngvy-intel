@@ -1,6 +1,7 @@
 name: Go CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, "integrate/**"]
   pull_request:
@@ -25,3 +26,5 @@ jobs:
         run: go test ./...
       - name: Vet
         run: go vet ./...
+      - name: Build Docker image
+        run: docker build --pull -t sngvy-intel:ci .

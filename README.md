@@ -80,3 +80,8 @@ GitHub denied branch creation with HTTP 403 (`Resource not accessible by
 integration`). No remote branch, commit, pull request, or `main` modification
 was made. This archive is the locally prepared change set, not a claim that the
 remote repository has already been updated.
+
+
+## Integrated TrafficGuard AST stage
+
+See `docs/TRAFFICGUARD_AST.md` for the data model, pinned-blob behavior, migration 10, idempotency, and analysis limits. The existing lexical analyzer remains enabled; AST observations are an additional layer.

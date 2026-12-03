@@ -113,3 +113,17 @@ func Apply() { exec.CommandContext(ctx, "bash", "-c", "iptables -F").Run() }
 		t.Fatalf("expected shell-wrapped iptables evidence, got %#v", got.Calls)
 	}
 }
+
+func TestAnalyzeAttributesClosureCallsToClosure(t *testing.T) {
+	source := []byte("package p\nfunc Outer(){\n func(){ run(\"iptables\", \"-F\") }()\n}\n")
+	got := Analyze("closure.go", source)
+	found := false
+	for _, call := range got.Calls {
+		if call.Kind == "command-execution:iptables" && call.Caller == "Outer$closure@3" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("closure call was not attributed to closure: %#v", got.Calls)
+	}
+}

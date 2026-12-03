@@ -99,41 +99,41 @@ func Analyze(path string, src []byte) Result {
 		result.Symbols = append(result.Symbols, Symbol{Name: name, Receiver: receiver, Kind: kind, Line: pos.Line, EndLine: end.Line, ContentSHA: result.ContentSHA})
 	}
 
-	var currentCaller string
-	var visit func(ast.Node) bool
-	visit = func(node ast.Node) bool {
-		if node == nil {
-			return false
-		}
-		if fn, ok := node.(*ast.FuncDecl); ok {
-			if fn.Body == nil {
+	// Walk each function body separately so calls inside closures are attributed
+	// to a stable closure identity instead of being incorrectly assigned to the
+	// enclosing function. This remains a lexical call graph, not reachability.
+	var inspectBody func(ast.Node, string)
+	inspectBody = func(root ast.Node, caller string) {
+		ast.Inspect(root, func(child ast.Node) bool {
+			if child == nil {
+				return true
+			}
+			if literal, ok := child.(*ast.FuncLit); ok {
+				line := fset.Position(literal.Pos()).Line
+				inspectBody(literal.Body, caller+"$closure@"+strconv.Itoa(line))
 				return false
 			}
-			previous := currentCaller
-			currentCaller = funcs[fn]
-			ast.Inspect(fn.Body, func(child ast.Node) bool {
-				if child == nil {
-					return true
-				}
-				call, ok := child.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				pos := fset.Position(call.Pos())
-				callee := renderExpr(fset, call.Fun)
-				expression := renderExpr(fset, call)
-				result.CallGraph = append(result.CallGraph, CallEdge{Caller: currentCaller, Callee: callee, Line: pos.Line})
-				for _, finding := range classifyCall(callee, call, fset) {
-					result.Calls = append(result.Calls, CallSite{Caller: currentCaller, Callee: callee, Kind: finding.kind, Line: pos.Line, Column: pos.Column, Expression: expression, Evidence: finding.evidence, ContentSHA: result.ContentSHA})
-				}
+			call, ok := child.(*ast.CallExpr)
+			if !ok {
 				return true
-			})
-			currentCaller = previous
-			return false
-		}
-		return true
+			}
+			pos := fset.Position(call.Pos())
+			callee := renderExpr(fset, call.Fun)
+			expression := renderExpr(fset, call)
+			result.CallGraph = append(result.CallGraph, CallEdge{Caller: caller, Callee: callee, Line: pos.Line})
+			for _, finding := range classifyCall(callee, call, fset) {
+				result.Calls = append(result.Calls, CallSite{Caller: caller, Callee: callee, Kind: finding.kind, Line: pos.Line, Column: pos.Column, Expression: expression, Evidence: finding.evidence, ContentSHA: result.ContentSHA})
+			}
+			return true
+		})
 	}
-	ast.Inspect(file, visit)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		inspectBody(fn.Body, funcs[fn])
+	}
 
 	if err != nil {
 		result.Diagnostics = append(result.Diagnostics, diagnosticFromError(fset, err))

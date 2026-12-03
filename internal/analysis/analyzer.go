@@ -77,7 +77,7 @@ JOIN commit_ingestions ci ON ci.repository_id=c.repository_id AND ci.commit_sha=
 LEFT JOIN analysis_run_keys ark ON ark.repository_id=c.repository_id AND ark.commit_sha=c.sha AND ark.profile=? AND ark.analyzer_version=?
 LEFT JOIN analysis_runs ar ON ar.id=ark.run_id AND ar.state='succeeded'
 WHERE c.repository_id=? AND ar.id IS NULL
-ORDER BY COALESCE(NULLIF(c.committed_at,''),c.observed_at), c.sha`, profile, analyzerVersion, repoID)
+ORDER BY COALESCE(NULLIF(c.committed_at,''),c.observed_at), c.id`, profile, analyzerVersion, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -157,19 +157,19 @@ func analyzeCommit(ctx context.Context, db *sql.DB, repoID int64, repository, co
 	}
 
 	files, err := tx.QueryContext(ctx, `
-SELECT fo.path, cb.content, cb.content_encoding, cb.content_sha256
+SELECT fo.path, fo.state, COALESCE(cb.content,''), COALESCE(cb.content_encoding,'utf-8'), COALESCE(cb.content_sha256,'')
 FROM file_observations fo
-JOIN content_blobs cb ON cb.git_blob_sha=fo.git_blob_sha
-WHERE fo.repository_id=? AND fo.commit_sha=? AND fo.state='present'
+LEFT JOIN content_blobs cb ON cb.git_blob_sha=fo.git_blob_sha
+WHERE fo.repository_id=? AND fo.commit_sha=?
 ORDER BY fo.path`, repoID, commit)
 	if err != nil {
 		return result, err
 	}
-	type sourceFile struct{ path, content, encoding, digest string }
+	type sourceFile struct{ path, state, content, encoding, digest string }
 	var sourceFiles []sourceFile
 	for files.Next() {
 		var f sourceFile
-		if err := files.Scan(&f.path, &f.content, &f.encoding, &f.digest); err != nil {
+		if err := files.Scan(&f.path, &f.state, &f.content, &f.encoding, &f.digest); err != nil {
 			files.Close()
 			return result, err
 		}
@@ -183,6 +183,33 @@ ORDER BY fo.path`, repoID, commit)
 
 	indicatorSet := map[string]bool{}
 	for _, f := range sourceFiles {
+		if repository == "sngvy/RussianSubnetsHandbook" {
+			var bodyForRanges []byte
+			processable := f.state == "deleted"
+			if f.state == "present" {
+				switch f.encoding {
+				case "utf-8":
+					bodyForRanges = []byte(f.content)
+					processable = true
+				case "base64":
+					bodyForRanges, err = base64.StdEncoding.DecodeString(f.content)
+					if err != nil {
+						return result, fmt.Errorf("decode network range source %s: %w", f.path, err)
+					}
+					processable = utf8.Valid(bodyForRanges)
+				default:
+					processable = false
+				}
+			}
+			if processable {
+				if err := recordNetworkRangeSnapshot(ctx, tx, repoID, f.path, commit, f.state, string(bodyForRanges), semantics, f.digest, seen); err != nil {
+					return result, fmt.Errorf("record network ranges for %s: %w", f.path, err)
+				}
+			}
+		}
+		if f.state != "present" {
+			continue
+		}
 		var body []byte
 		switch f.encoding {
 		case "utf-8":
@@ -201,6 +228,11 @@ ORDER BY fo.path`, repoID, commit)
 			continue
 		}
 		result.Files++
+		// RussianSubnetsHandbook has its own CIDR model. Do not duplicate its
+		// addresses and prefixes into generic IOC indicators.
+		if repository == "sngvy/RussianSubnetsHandbook" {
+			continue
+		}
 		for _, item := range intel.Extract(string(body)) {
 			direction := policy.Direction
 			confidence := policy.Confidence

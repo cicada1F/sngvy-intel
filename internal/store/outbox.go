@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -42,6 +43,51 @@ func (s *Store) AcceptJob(ctx context.Context, id, taskType, payload, idempotenc
 		return err
 	}
 	return tx.Commit()
+}
+
+// AcceptJobIdempotent accepts a durable job once for the supplied key. If the
+// key already exists, it returns the original job ID; this makes stage handoff
+// safe when a worker retries after enqueueing the next stage but before its own
+// completion acknowledgement.
+func (s *Store) AcceptJobIdempotent(ctx context.Context, id, taskType, payload, idempotencyKey, actor, target string) (string, error) {
+	if id == "" || taskType == "" || idempotencyKey == "" {
+		return "", errors.New("job id, task type and idempotency key are required")
+	}
+	existing, found, err := s.lookupIdempotentJob(ctx, taskType, payload, idempotencyKey)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return existing, nil
+	}
+	if err := s.AcceptJob(ctx, id, taskType, payload, idempotencyKey, actor, target); err != nil {
+		// Another process may have won the unique-key race. Return its durable
+		// job only when the exact key now exists with the same task and payload.
+		existing, found, lookupErr := s.lookupIdempotentJob(ctx, taskType, payload, idempotencyKey)
+		if lookupErr == nil && found {
+			return existing, nil
+		}
+		if lookupErr != nil {
+			return "", fmt.Errorf("accept job: %v; inspect idempotency key: %w", err, lookupErr)
+		}
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) lookupIdempotentJob(ctx context.Context, taskType, payload, key string) (string, bool, error) {
+	var jobID, existingType, existingPayload string
+	err := s.DB.QueryRowContext(ctx, `SELECT i.job_id,j.task_type,j.payload FROM idempotency_keys i JOIN jobs j ON j.id=i.job_id WHERE i.key=?`, key).Scan(&jobID, &existingType, &existingPayload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if existingType != taskType || existingPayload != payload {
+		return "", false, fmt.Errorf("idempotency key %q is already bound to a different task or payload", key)
+	}
+	return jobID, true, nil
 }
 
 // LeaseOutbox returns one due row and atomically assigns a short lease.

@@ -175,3 +175,37 @@ func TestFailJobAttemptMarksFinalAttemptDeadLetter(t *testing.T) {
 		t.Fatalf("expected dead_letter, got %s", state)
 	}
 }
+
+func TestAcceptJobIdempotentReturnsOriginalJob(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	first, err := s.AcceptJobIdempotent(ctx, "job-a", "analysis:run", `{"repo":"demo"}`, "analysis-key", "worker", "sngvy/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.AcceptJobIdempotent(ctx, "job-b", "analysis:run", `{"repo":"demo"}`, "analysis-key", "worker", "sngvy/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != "job-a" || second != first {
+		t.Fatalf("expected original job ID job-a, got first=%q second=%q", first, second)
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM jobs`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("idempotent acceptance created %d jobs", count)
+	}
+}
+
+func TestAcceptJobIdempotentRejectsKeyReuseWithDifferentPayload(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if _, err := s.AcceptJobIdempotent(ctx, "job-a", "analysis:run", `{"repo":"one"}`, "stable-key", "worker", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcceptJobIdempotent(ctx, "job-b", "analysis:run", `{"repo":"two"}`, "stable-key", "worker", "two"); err == nil {
+		t.Fatal("expected mismatched idempotency-key reuse to fail")
+	}
+}

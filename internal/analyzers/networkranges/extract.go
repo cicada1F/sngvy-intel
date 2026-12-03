@@ -31,3 +31,27 @@ func Extract(input string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// ExtractPrefixes returns only explicit CIDR prefixes. Bare host addresses are
+// intentionally excluded: this analyzer builds subnet reference artifacts,
+// not an IP-host list. Prefixes are masked to their canonical network address.
+func ExtractPrefixes(input string) []string {
+	set := make(map[string]struct{})
+	for _, raw := range candidate.FindAllString(input, -1) {
+		raw = strings.Trim(raw, "[](){}<>,;\"'`")
+		if !strings.Contains(raw, "/") {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			continue
+		}
+		set[p.Masked().String()] = struct{}{}
+	}
+	out := make([]string, 0, len(set))
+	for value := range set {
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}

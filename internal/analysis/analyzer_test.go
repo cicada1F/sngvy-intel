@@ -31,3 +31,18 @@ func TestEffectiveAnalyzerVersionTracksSourcePolicy(t *testing.T) {
 		t.Fatal("analysis identity must be deterministic")
 	}
 }
+
+func TestValidateNetworkRangeRecords(t *testing.T) {
+	valid := []rangeArtifactRecord{{Prefix: "192.0.2.0/24", Family: 4, Repository: "sngvy/RussianSubnetsHandbook", Path: "ranges.txt", Commit: "abc"}, {Prefix: "2001:db8::/32", Family: 6, Repository: "sngvy/RussianSubnetsHandbook", Path: "ranges.txt", Commit: "abc"}}
+	if err := validateNetworkRangeRecords(valid); err != nil {
+		t.Fatalf("valid records rejected: %v", err)
+	}
+	invalid := []rangeArtifactRecord{{Prefix: "192.0.2.7/24", Family: 4, Repository: "sngvy/RussianSubnetsHandbook", Path: "ranges.txt", Commit: "abc"}}
+	if err := validateNetworkRangeRecords(invalid); err == nil {
+		t.Fatal("non-canonical prefix must be rejected")
+	}
+	wrongFamily := []rangeArtifactRecord{{Prefix: "2001:db8::/32", Family: 4, Repository: "sngvy/RussianSubnetsHandbook", Path: "ranges.txt", Commit: "abc"}}
+	if err := validateNetworkRangeRecords(wrongFamily); err == nil {
+		t.Fatal("family mismatch must be rejected")
+	}
+}

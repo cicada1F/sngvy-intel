@@ -52,3 +52,8 @@ No automatic deletion of commits, indicator provenance, job/audit events or acti
 ### 0.1.4-dev analyzer provenance
 
 Migration 7 adds `indicator_observations`, an append-only per-file/per-commit record containing source semantics, analyzer/policy version, source classification, direction, confidence, content SHA-256 and observed time. `analysis_run_keys` provides a unique identity without deleting legacy run records. `analysis_runs` is uniquely identified by repository, commit, profile and analyzer version. Aggregate `indicators` are deduplicated by kind/value/direction, while observations preserve every distinct source path and commit. Source classification is not a maliciousness verdict.
+
+
+### 0.1.5-dev network range history
+
+Migration 8 adds `network_ranges` and append-only `network_range_observations`. IPv4 and IPv6 CIDR prefixes are canonicalized and stored as geographic/reference data, never as malicious indicators. Each observation is scoped to repository, source path and commit, with `present`/`absent` state, source semantics, content SHA-256 and observed time. The current projection is the latest observation per range and source path; a range remains current while at least one source path still reports it present. Bare host IPs are excluded from the subnet artifact.

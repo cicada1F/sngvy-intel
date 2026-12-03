@@ -11,7 +11,9 @@
 7. Typed extraction, normalization and validation.
 8. Confidence/classification with source semantics and independent provenance.
 
-Initial implementation note (0.1.4-dev): a generic UTF-8 text analyzer processes every ingested commit after GitHub sync. It writes analysis-run identity, aggregate indicators, per-file provenance and immutable source-specific indicator observations in a single transaction. Repository semantics are retained from the manifest. This is not yet a full profile-specific analyzer suite and currently runs inline in the GitHub worker.
+Initial implementation note (0.1.4-dev): a generic UTF-8 text analyzer processes every ingested commit after GitHub sync. It writes analysis-run identity, aggregate indicators, per-file provenance and immutable source-specific indicator observations in a single transaction. Repository semantics are retained from the manifest. This is not yet a full profile-specific analyzer suite. Since 0.1.6-dev it runs as a separate durable analysis queue stage after GitHub sync.
+
+0.1.5-dev adds a dedicated `RussianSubnetsHandbook` profile path: explicit CIDR prefixes only, canonical IPv4/IPv6 separation, per-file/commit presence and removal observations, and local text artifacts plus JSONL provenance sidecars under `output/network-ranges/`. Current artifacts are generated from the latest-head compatibility snapshot so branch changes and deletions are reflected; history remains append-only. These are reviewable staging outputs; they do not update CrowdSec or production firewall state.
 9. Deduplication without provenance loss.
 10. Reports and staging artifact generation.
 11. Staging validation, diff and human review; no production installation.
@@ -34,3 +36,8 @@ Every repository has a manifest with exact owner/name, tracked branch policy, an
 ## CrowdSec Hub
 
 Catalogue scope includes collections, parsers, scenarios, postoverflows, AppSec configs/rules and dependencies. Record upstream commit, path, raw checksum, metadata, dependency graph and every observed version. Diff additions/modifications/deletions. Validate syntax and dependency closure in isolated staging. Never run production `cscli hub update/install/upgrade` from this service.
+
+
+### 0.1.6-dev stage handoff
+
+The GitHub sync worker persists an `analysis:run` job through the SQLite outbox after successful sync. The idempotency key includes repository, triggering head commit, profile, analyzer version and source-policy digest. The payload snapshots the exact semantics string so manifest changes do not mutate already accepted analysis work. The dispatcher routes this task to the `analysis` queue, consumed by the separate `analysis-worker` Compose service. Each stage owns an independent durable execution lease and retry lifecycle.

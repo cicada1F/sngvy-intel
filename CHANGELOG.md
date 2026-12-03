@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.6-dev — durable analysis stage separation
+
+- Removed inline analysis from the GitHub sync worker; successful sync now hands off a durable `analysis:run` job through SQLite outbox.
+- Added `analysis-worker` process mode and a dedicated Compose service subscribed to the `analysis` queue; the GitHub worker subscribes only to `github`.
+- Added analysis task payloads and independent durable lease/heartbeat/retry handling using the common worker execution wrapper.
+- Added idempotent stage handoff keyed by repository head, profile, analyzer version and source-policy digest; the task payload snapshots the exact semantics string, and mismatched task/payload reuse is rejected.
+- Moved RussianSubnetsHandbook staging export into the analysis stage.
+
+Verification remains subject to dependency limits: focused standard-library tests and static checks can run, but SQLite/Asynq worker integration requires the missing Go module checksums and a Docker-capable environment.
+
+## 0.1.5-dev — Russian subnet range history and staging artifacts
+
+- Added explicit CIDR-only extraction with canonical IPv4/IPv6 separation; bare IP addresses are excluded from subnet outputs.
+- Added SQLite migration 8 and append-only per-file/per-commit network-range observations, including explicit absent records when a changed or deleted file no longer contains a previously observed prefix.
+- Added a dedicated RussianSubnetsHandbook analysis path and excluded its ranges from generic IOC indicator aggregation.
+- Added local IPv4/IPv6 text artifacts and JSONL provenance sidecars under `output/network-ranges/`, with SHA-256 ledger entries in `staging_artifacts`.
+- Output generation is gated by the repository manifest and does not publish to CrowdSec or modify production systems.
+- Added extractor tests for canonicalization, IPv4/IPv6 partitioning and exclusion of bare hosts.
+
+Verification: standalone extractor tests pass; SQLite range-history and artifact-ledger SQL smoke tests pass on Python SQLite 3.46.1. Full Go tests remain blocked by missing `go.sum` entries for external modules; Docker and worker/Asynq integration remain unverified.
+
 ## 0.1.3-dev — Git tree recovery and upstream/fork comparison
 
 - GitHub recursive tree responses marked `truncated` now trigger a bounded non-recursive subtree walk. Partial recursive results are discarded; the client fails closed if any non-recursive subtree is still truncated or safety limits are exceeded.

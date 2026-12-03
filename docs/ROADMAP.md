@@ -2,9 +2,9 @@
 
 This archive is an early development prototype. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
 
-## Present in 0.1.4-dev source
+## Present in 0.1.6-dev source
 
-- Go binary with API, worker, dispatcher, scheduler and Telegram process modes.
+- Go binary with API, GitHub worker, analysis-worker, dispatcher, scheduler and Telegram process modes.
 - SQLite schema for repositories, commits, file snapshots, indicators, provenance, jobs, job events, idempotency keys, outbox and audit.
 - Redis/Asynq client and GitHub sync task. API, CLI sync-all and Telegram sync now accept jobs through SQLite transactional outbox; dispatcher leases and publishes with the same durable job ID; expired leases can be reclaimed.
 - Configured list of 13 repositories, including separate dotX12 upstream and sngvy fork entries.
@@ -12,23 +12,23 @@ This archive is an early development prototype. Do not treat every route or feat
 - Commit-pinned path-level upstream/fork comparison is implemented for configured relations. `repository_comparisons` stores `identical`, `modified`, `fork_only` and `upstream_only` paths separately for each upstream/fork commit pair. This is source divergence metadata, not IOC classification.
 - Initial typed IOC extraction for IPv4/IPv6/CIDR/domain/URL/hash types.
 - Manifest source semantics and output types are now loaded rather than discarded.
-- Initial analysis runner processes every ingested commit, records analysis runs, indicators, immutable source-specific indicator observations and provenance. Spamhaus direction is kept outbound; AntiScanner remains candidate-only; Russian subnet ranges remain geographic references; BitTorrent/DHT references are not treated as malicious.
+- Dedicated analysis queue and `analysis-worker` process consume durable analysis jobs handed off by the GitHub sync worker. Stage handoff is persisted through SQLite outbox and an idempotency key tied to repository head, profile, analyzer version and source-policy digest. Analysis runs, indicators, immutable source-specific observations and provenance remain transactional. Spamhaus direction is kept outbound; AntiScanner remains candidate-only; Russian subnet ranges remain geographic references; BitTorrent/DHT references are not treated as malicious.
 - Minimal Telegram command handlers and staging file writer.
 
 ## Known gaps — not yet complete
 
 - Outbox has retry scheduling and atomic terminal dead-lettering after 12 dispatcher delivery attempts. Worker failures are recorded as retry_wait and the final Asynq attempt is recorded as dead_letter. Dispatcher crash windows, multi-process contention, Redis failure recovery and duplicate delivery semantics still require full integration/fault-injection tests. API readiness checks SQLite only; queue delivery health must be monitored separately.
-- Only the GitHub sync worker handler is implemented. Separate stage-specific worker binaries/services and handlers for analysis, CrowdSec, integrations, maintenance and notifications are not complete.
+- GitHub sync and analysis have separate Asynq queues and Compose worker services. Separate workers/handlers for CrowdSec, integrations, maintenance and notifications are not complete.
 - No complete Asynq inspector/DLQ management, retry lineage, stuck-task recovery or scheduler leader election. Durable dead-letter state is recorded, but operator inspection/replay tooling is not implemented.
-- GitHub ingestion paginates commit metadata and materializes selected file observations for each newly discovered commit, oldest-first, including deletion tombstones. Unique Git blobs are stored once in `content_blobs`; per-commit path state is stored in `file_observations`, with `commit_ingestions` markers making restart/backfill idempotent. A one-time backfill is triggered for databases upgraded from 0.1.1-dev. Large blobs use the Git Blob API up to its 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation uses non-recursive subtree fallback with bounded depth/entry count; non-recursive API truncation still fails closed. Manifest semantic fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
-- Analysis is an initial generic text extractor, not a complete set of repository-specific analyzers. It runs inline after GitHub sync in the same worker task; dedicated analysis queues/processes, deterministic profile-specific findings and domain-specific parsers remain open. Binary payloads are skipped unless their bytes are valid UTF-8.
+- GitHub ingestion paginates commit metadata and materializes selected file observations for each newly discovered commit, oldest-first, including deletion tombstones. Unique Git blobs are stored once in `content_blobs`; per-commit path state is stored in `file_observations`, with `commit_ingestions` markers making restart/backfill idempotent. A one-time backfill is triggered for databases upgraded from 0.1.1-dev. Large blobs use the Git Blob API up to its 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation uses non-recursive subtree fallback with bounded depth/entry count; non-recursive API truncation still fails closed. Manifest semantic fields (`semantics` and `outputs`) are loaded and used by the initial analysis pipeline; the RussianSubnetsHandbook output declarations now gate IPv4/IPv6 staging generation.
+- Analysis is an initial generic text extractor, not a complete set of repository-specific analyzers. It now runs as a separate durable queue stage; deterministic profile-specific findings and most domain-specific parsers remain open. Binary payloads are skipped unless their bytes are valid UTF-8. RussianSubnetsHandbook now has a dedicated CIDR path, but it does not yet parse every upstream data format or infer geography/country metadata.
 - IOC extraction and source semantics are now persisted with per-file/per-commit provenance, but validation/reputation enrichment, relationships, freshness decay, line-level evidence and stronger URL/domain canonicalization remain open. Confidence values are conservative source-role defaults, not measured threat probabilities.
 - Upstream/fork comparison currently classifies path-level content equality/divergence only; semantic code analysis, merge-base-aware patch attribution and line-level diffs remain open.
 - CrowdSec Hub full-catalogue sync/dependency validation and per-node installed asset inventory are not complete.
 - CrowdSec LAPI read/control, exact decision preview and multi-admin approvals are not complete in source.
 - Telegram inline navigation, production-grade RBAC, callback token store/replay defense, notifications and broad operational controls are not complete.
 - Maltrail/RemnaAdmin connectors, Prometheus metrics, robust backup/restore and acceptance/fault-injection suites are not complete.
-- Compose has no separate stage-specific workers, Prometheus or exporter in this archive.
+- Compose now has separate GitHub sync and analysis workers; CrowdSec/integration/maintenance/notification workers, Prometheus and exporter remain unimplemented.
 
 ## Required before any production use
 
@@ -107,7 +107,31 @@ Implemented:
 - Added `indicator_observations`, an immutable per-file/per-commit record that captures source semantics, analyzer/policy version, classification, direction, confidence, raw-content SHA-256 and observation time. Existing aggregate `indicators` and `provenance` records remain available.
 - Added migration 7 and a separate `analysis_run_keys` identity table for repository/commit/profile/analyzer-version; this preserves old analysis-run rows and avoids destructive deduplication. The effective analyzer version includes a digest of source semantics, so a policy change triggers a new run.
 - Added `internal/analysis` to process all successfully ingested commits not yet analyzed by the active profile/version. Analysis writes each commit's indicators, provenance and run completion in one SQLite transaction, making retries idempotent.
-- The GitHub worker invokes the initial analyzer after repository synchronization. This is intentionally an initial inline stage; separate analysis workers/queues remain future work.
+- The GitHub worker now persists a separate analysis job after repository synchronization; the analysis-worker consumes it from its own queue. This is an initial generic analyzer rather than the complete profile-specific suite.
 - Source-role policy keeps Russian subnet data as geographic reference, AntiScanner as candidate-only, Spamhaus as outbound destination intelligence, and BitTorrent/DHT data as network-behavior reference. No source semantics automatically marks an indicator malicious or triggers a ban.
 
 Verification limits: standard-library analysis/extractor/job/GitHub-client tests pass. SQLite migration and analyzer SQL were smoke-tested against Python SQLite 3.46.1. Full Go tests, config package tests and worker/Asynq integration remain blocked by missing external Go module checksums and unavailable module download in this environment.
+
+
+## Iteration 0.1.5-dev — Russian subnet range history and staging artifacts
+
+Implemented:
+- Added `ExtractPrefixes`, which accepts explicit IPv4/IPv6 CIDR prefixes, canonicalizes network addresses and excludes bare host IPs from subnet lists.
+- Added SQLite migration 8 with `network_ranges` and append-only `network_range_observations`; per-file snapshots record additions and explicit removals while preserving old commit evidence.
+- Wired the dedicated `sngvy/RussianSubnetsHandbook` path into analysis. Its CIDRs are kept out of generic IOC indicators.
+- Added local `output/network-ranges/ipv4.txt` and `ipv6.txt` files plus JSONL provenance sidecars. Export reads the latest-head compatibility snapshot (`files`) so branch resets and current-head deletions are reflected in output; historical additions/removals remain in the append-only observation table. Checksums and validation metadata are recorded in `staging_artifacts`; repeated identical artifacts are not duplicated in the ledger.
+- Artifact generation is gated by the two output names in the repository manifest and remains local-only. No CrowdSec, firewall, DNS or production configuration is changed.
+
+Verification limits: the standalone network-range extractor tests pass; SQLite snapshot/removal and artifact-ledger SQL were smoke-tested against Python SQLite 3.46.1. Full Go tests remain blocked by missing external module checksums in `go.sum`; worker/Asynq and Docker integration are not verified in this environment.
+
+
+## Iteration 0.1.6-dev — durable analysis stage separation
+
+Implemented:
+- GitHub sync no longer performs analysis inline. After a successful repository sync, it creates a durable `analysis:run` job through SQLite and the transactional outbox.
+- Added `analysis-worker` mode and a separate Compose service subscribed only to the `analysis` Asynq queue; the regular worker subscribes only to `github`.
+- Analysis tasks have their own durable execution lease, heartbeat, retry and terminal-state handling, reusing the same ownership protections as sync tasks.
+- Stage handoff is idempotent across sync-worker retries. The key includes repository, triggering head commit, profile, analyzer version and source-semantics digest. The payload also carries the exact source-semantics value used when the sync stage accepted the task, so a later manifest edit cannot silently change a queued run. Reuse of an idempotency key with a different task/payload is rejected.
+- RussianSubnetsHandbook artifact generation now runs in the analysis stage, not the GitHub sync process.
+
+Known boundary: this separates sync and analysis but does not yet add separate workers for CrowdSec Hub, integrations, maintenance or notifications. Dead-letter inspection/replay remains an operator tooling gap.

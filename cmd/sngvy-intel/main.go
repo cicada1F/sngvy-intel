@@ -24,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fatal("usage: sngvy-intel <api|worker|dispatcher|scheduler|telegram|sync-all|healthcheck>")
+		fatal("usage: sngvy-intel <api|worker|analysis-worker|dispatcher|scheduler|telegram|sync-all|healthcheck>")
 	}
 	mode := os.Args[1]
 	if mode == "healthcheck" {
@@ -83,8 +83,12 @@ func main() {
 		if e = srv.ListenAndServe(); e != nil && e != http.ErrServerClosed {
 			fatal(e.Error())
 		}
-	case "worker":
-		server := asynq.NewServer(asynq.RedisClientOpt{Addr: cfg.Redis.Address, Password: redisPassword, DB: cfg.Redis.DB}, asynq.Config{Concurrency: cfg.Queue.Concurrency, Queues: map[string]int{"github": 5, "default": 1}, RetryDelayFunc: func(n int, err error, task *asynq.Task) time.Duration {
+	case "worker", "analysis-worker":
+		queues := map[string]int{"github": 5}
+		if mode == "analysis-worker" {
+			queues = map[string]int{"analysis": 5}
+		}
+		server := asynq.NewServer(asynq.RedisClientOpt{Addr: cfg.Redis.Address, Password: redisPassword, DB: cfg.Redis.DB}, asynq.Config{Concurrency: cfg.Queue.Concurrency, Queues: queues, RetryDelayFunc: func(n int, err error, task *asynq.Task) time.Duration {
 			base := time.Duration(cfg.Queue.RetryDelay)
 			if base <= 0 {
 				base = 5 * time.Second

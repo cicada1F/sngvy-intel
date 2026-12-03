@@ -11,13 +11,24 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const TaskGitHubSync = "github:sync"
+const (
+	TaskGitHubSync  = "github:sync"
+	TaskAnalysisRun = "analysis:run"
+)
 
 type GitHubSyncPayload struct {
 	Owner   string `json:"owner"`
 	Repo    string `json:"repo"`
 	Branch  string `json:"branch"`
 	Profile string `json:"profile"`
+}
+
+type AnalysisPayload struct {
+	Owner         string `json:"owner"`
+	Repo          string `json:"repo"`
+	Profile       string `json:"profile"`
+	Semantics     string `json:"semantics"`
+	TriggerCommit string `json:"trigger_commit"`
 }
 type Client struct {
 	Asynq     *asynq.Client

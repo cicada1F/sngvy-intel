@@ -98,7 +98,7 @@ func queueNameFor(taskType string) string {
 	switch taskType {
 	case queue.TaskGitHubSync:
 		return "github"
-	case "analysis:run":
+	case queue.TaskAnalysisRun:
 		return "analysis"
 	case "crowdsec:stage":
 		return "crowdsec"

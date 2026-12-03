@@ -168,6 +168,39 @@ INSERT OR IGNORE INTO analysis_run_keys(repository_id,commit_sha,profile,analyze
 		return fmt.Errorf("migration 7: %w", err)
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	// Migration 8 keeps geographic network ranges separate from threat IOCs.
+	// Each file/commit observation is append-only; current state is projected
+	// by selecting the latest observation for each source path and prefix.
+	if _, err = s.DB.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS network_ranges (
+ id INTEGER PRIMARY KEY,
+ family INTEGER NOT NULL CHECK(family IN (4,6)),
+ prefix TEXT NOT NULL,
+ first_seen TEXT NOT NULL,
+ last_seen TEXT NOT NULL,
+ UNIQUE(family,prefix)
+);
+CREATE TABLE IF NOT EXISTS network_range_observations (
+ id INTEGER PRIMARY KEY,
+ range_id INTEGER NOT NULL REFERENCES network_ranges(id),
+ repository_id INTEGER NOT NULL REFERENCES repositories(id),
+ file_path TEXT NOT NULL,
+ commit_sha TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('present','absent')),
+ source_semantics TEXT NOT NULL,
+ content_sha256 TEXT NOT NULL DEFAULT '',
+ observed_at TEXT NOT NULL,
+ UNIQUE(range_id,repository_id,file_path,commit_sha)
+);
+CREATE INDEX IF NOT EXISTS idx_network_range_obs_source ON network_range_observations(repository_id,file_path,observed_at);
+CREATE INDEX IF NOT EXISTS idx_network_range_obs_range ON network_range_observations(range_id,observed_at);
+`); err != nil {
+		return fmt.Errorf("migration 8: %w", err)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,?)`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

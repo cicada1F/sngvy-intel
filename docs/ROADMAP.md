@@ -135,3 +135,16 @@ Implemented:
 - RussianSubnetsHandbook artifact generation now runs in the analysis stage, not the GitHub sync process.
 
 Known boundary: this separates sync and analysis but does not yet add separate workers for CrowdSec Hub, integrations, maintenance or notifications. Dead-letter inspection/replay remains an operator tooling gap.
+
+
+## Iteration 0.1.7-dev — TrafficGuard capability-delta analysis
+
+Implemented:
+- Added schema migration 9 with `traffic_guard_semantic_deltas`, uniquely keyed by upstream/fork commit pair, path, feature and analyzer version.
+- The analysis stage loads the immutable Git blob snapshots for the pinned `dotX12/traffic-guard` and `sngvy/traffic-guard` pair and records source/config feature evidence for firewall/ipset operations, IPv4/IPv6, list downloads, persistence, logging, lifecycle, privileged command execution and destructive firewall operations.
+- Each row records both content hashes, both commit SHAs, matched pattern evidence and whether the signal is shared, added in the fork or missing in the fork. Markdown files are excluded from implementation signals.
+- The stage runs after analysis of either member of the pair; no source repository history is merged.
+
+Known boundary:
+- This first pass is lexical and path-scoped, not AST/control-flow/data-flow analysis. It can miss aliases/wrappers and can match dead code or configuration examples. It does not prove runtime behavior, identify vulnerabilities or rate code as malicious. The next step is language-aware Go AST extraction and tests that connect feature evidence to call sites/configuration.
+- No live clone/build/runtime test of the two GitHub repositories is performed by this local archive builder.

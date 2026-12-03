@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.7-dev — TrafficGuard capability-delta analysis
+
+- Added migration 9 and `traffic_guard_semantic_deltas`, preserving pinned upstream/fork commits, per-path feature signals, evidence patterns, content hashes and analyzer version.
+- Added a first evidence-based capability fingerprint for firewall operations, ipset, IPv4/IPv6, network-list downloads, systemd/firewall persistence, logging/aggregation, install/uninstall lifecycle, privileged command execution and destructive firewall operations.
+- Analysis runs after either TrafficGuard repository's analysis task and consumes the already-ingested immutable blob snapshots; the two repositories remain separate sources.
+- Markdown documentation is excluded from implementation feature detection to avoid treating README claims as code behavior.
+- Added deterministic feature-signal tests.
+- Important limitation: this is lexical source/config analysis, not AST/control-flow analysis, runtime validation, vulnerability detection or a security verdict. Presence/absence is not proof of actual behavior.
+
+Verification: focused Go tests and `go vet` pass for analysis, intel, networkranges and GitHub sync packages. Full tests involving SQLite, Asynq, config and worker packages remain blocked by missing `go.sum` entries in this authoring environment; Docker runtime integration remains unverified.
+
 ## 0.1.6-dev — durable analysis stage separation
 
 - Removed inline analysis from the GitHub sync worker; successful sync now hands off a durable `analysis:run` job through SQLite outbox.

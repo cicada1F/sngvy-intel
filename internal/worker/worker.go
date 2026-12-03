@@ -194,6 +194,11 @@ func (h *Handler) RunAnalysis(ctx context.Context, p queue.AnalysisPayload) erro
 			return fmt.Errorf("export RussianSubnetsHandbook artifacts: %w", err)
 		}
 	}
+	if manifest.Name == "traffic-guard" {
+		if _, err := analysis.AnalyzeTrafficGuardComparison(ctx, h.Store.DB); err != nil {
+			return fmt.Errorf("analyze traffic-guard upstream/fork differences: %w", err)
+		}
+	}
 	return nil
 }
 

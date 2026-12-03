@@ -57,3 +57,6 @@ Migration 7 adds `indicator_observations`, an append-only per-file/per-commit re
 ### 0.1.5-dev network range history
 
 Migration 8 adds `network_ranges` and append-only `network_range_observations`. IPv4 and IPv6 CIDR prefixes are canonicalized and stored as geographic/reference data, never as malicious indicators. Each observation is scoped to repository, source path and commit, with `present`/`absent` state, source semantics, content SHA-256 and observed time. The current projection is the latest observation per range and source path; a range remains current while at least one source path still reports it present. Bare host IPs are excluded from the subnet artifact.
+
+
+Migration 9 adds `traffic_guard_semantic_deltas`, an append-only evidence table for the pinned `dotX12/traffic-guard` upstream and `sngvy/traffic-guard` fork comparison. Rows are keyed by both repository/commit identities, path, feature and analyzer version; they retain evidence patterns and SHA-256 values for both source blobs. `delta` is one of `shared`, `added_in_fork`, or `missing_in_fork`. These are lexical source/config capability signals, not vulnerability or runtime verdicts.

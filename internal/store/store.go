@@ -201,6 +201,35 @@ CREATE INDEX IF NOT EXISTS idx_network_range_obs_range ON network_range_observat
 		return fmt.Errorf("migration 8: %w", err)
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	// Version 9 stores evidence-based capability deltas for the distinct
+	// dotX12 upstream and sngvy fork of traffic-guard.
+	if _, err = s.DB.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS traffic_guard_semantic_deltas (
+ id INTEGER PRIMARY KEY,
+ upstream_repository_id INTEGER NOT NULL REFERENCES repositories(id),
+ upstream_commit_sha TEXT NOT NULL,
+ fork_repository_id INTEGER NOT NULL REFERENCES repositories(id),
+ fork_commit_sha TEXT NOT NULL,
+ path TEXT NOT NULL,
+ feature TEXT NOT NULL,
+ delta TEXT NOT NULL CHECK(delta IN ('shared','added_in_fork','missing_in_fork')),
+ upstream_evidence TEXT NOT NULL DEFAULT '',
+ fork_evidence TEXT NOT NULL DEFAULT '',
+ upstream_content_sha256 TEXT NOT NULL DEFAULT '',
+ fork_content_sha256 TEXT NOT NULL DEFAULT '',
+ analyzer_version TEXT NOT NULL,
+ observed_at TEXT NOT NULL,
+ UNIQUE(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,feature,analyzer_version)
+);
+CREATE INDEX IF NOT EXISTS idx_tg_semantic_pair ON traffic_guard_semantic_deltas(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha);
+CREATE INDEX IF NOT EXISTS idx_tg_semantic_feature ON traffic_guard_semantic_deltas(feature,delta);
+`); err != nil {
+		return fmt.Errorf("migration 9: %w", err)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,?)`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

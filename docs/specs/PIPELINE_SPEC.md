@@ -41,3 +41,8 @@ Catalogue scope includes collections, parsers, scenarios, postoverflows, AppSec 
 ### 0.1.6-dev stage handoff
 
 The GitHub sync worker persists an `analysis:run` job through the SQLite outbox after successful sync. The idempotency key includes repository, triggering head commit, profile, analyzer version and source-policy digest. The payload snapshots the exact semantics string so manifest changes do not mutate already accepted analysis work. The dispatcher routes this task to the `analysis` queue, consumed by the separate `analysis-worker` Compose service. Each stage owns an independent durable execution lease and retry lifecycle.
+
+
+## TrafficGuard upstream/fork analysis (0.1.7-dev)
+
+After either TrafficGuard repository's normal analysis task, the analyzer reads the immutable blobs referenced by the latest stored pinned comparison rows. It emits lexical capability evidence per changed/compared path into `traffic_guard_semantic_deltas`. The two repositories remain independent; no commit or file history is copied between them. Feature labels describe recognizable source/config patterns only. They are not vulnerability classifications, runtime attestations or automatic enforcement inputs. Markdown is excluded from implementation-signal matching.

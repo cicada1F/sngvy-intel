@@ -19,9 +19,14 @@ Telegram/API ──> SQLite jobs + transactional outbox ──> dispatcher ─�
 SQLite = durable source of truth; Redis = coordination/queue/cache only.
 ```
 
-The current 0.1.1-dev archive implements only a subset. See `ROADMAP.md` for exact gaps. No production action is implicit in this architecture.
+The current 0.1.2-dev archive implements only a subset. See `ROADMAP.md` for exact gaps. No production action is implicit in this architecture.
 
 
-## GitHub history boundary in 0.1.1-dev
+## GitHub history boundary in 0.1.2-dev
 
-Commit metadata is paginated and retained immutably. The file snapshot stage still stores the latest selected head only. It must not be interpreted as a complete per-commit file history: the next ingestion stage must enumerate commit diffs and append path-level add/modify/delete observations with commit provenance. Non-UTF-8 blobs are base64 encoded in `files.content` and marked with `files.content_encoding`; `files.content_sha256` hashes the decoded original bytes.
+Commit metadata is paginated and retained immutably. For every newly discovered commit, selected path state is materialized in `file_observations`, including add/modify presence and deletion tombstones. Git blob bytes are stored once in `content_blobs` by Git blob SHA and reused across commits. `commit_ingestions` is the durable completion marker, including for commits with no selected files. The first run after upgrading from 0.1.1-dev backfills reachable history because that release retained commit metadata but only materialized the latest file snapshot. See `ROADMAP.md` for limits: recursive tree truncation still fails closed, and upstream/fork semantic analysis is not implemented.
+
+
+## Upstream/fork comparison (0.1.3-dev)
+
+After a repository snapshot commits, the syncer checks configured upstream relations touching that repository. When both sides have durable heads, it compares selected path-to-Git-blob-SHA maps and appends a commit-pinned `repository_comparisons` record for each path. Missing counterpart snapshots are treated as pending and retried when either side is synchronized later. The result is a path-level divergence inventory, not a semantic diff or security classification.

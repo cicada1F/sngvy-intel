@@ -83,9 +83,8 @@ func encodeStoredContent(body []byte) (string, string, string) {
 	return stored, encoding, hex.EncodeToString(digest[:])
 }
 
-// Run stores commit metadata for the full reachable history (or only commits newer than
-// the previous successful head) and an immutable file snapshot for the current head.
-// Intermediate per-commit file diffs are a separate pipeline stage and are not implied here.
+// Run stores commit metadata and immutable per-commit selected-path observations for all
+// newly discovered commits, then updates the compatibility snapshot for the current head.
 func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	var out Result
 	out.Repository = r.Owner + "/" + r.Name
@@ -113,6 +112,18 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	lookupErr := s.DB.QueryRowContext(ctx, `SELECT last_commit FROM repositories WHERE owner=? AND name=?`, r.Owner, r.Name).Scan(&knownHead)
 	if lookupErr != nil && lookupErr != sql.ErrNoRows {
 		return out, lookupErr
+	}
+	// Upgrade path: older releases stored commit metadata and only the latest
+	// snapshot. If no commit has a completed historical ingestion marker, walk
+	// the full reachable history once to backfill immutable per-commit observations.
+	if knownHead != "" {
+		var completed int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM commit_ingestions WHERE repository_id=(SELECT id FROM repositories WHERE owner=? AND name=?)`, r.Owner, r.Name).Scan(&completed); err != nil {
+			return out, err
+		}
+		if completed == 0 {
+			knownHead = ""
+		}
 	}
 	commits := make([]gh.Commit, 0, n)
 	foundKnownHead := false
@@ -145,7 +156,28 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 		return out, err
 	}
 	if tree.Truncated {
-		return out, fmt.Errorf("GitHub recursive tree is truncated; refusing incomplete snapshot")
+		return out, fmt.Errorf("GitHub tree source returned an incomplete tree after fallback; refusing incomplete snapshot")
+	}
+	// Resolve the existing repository and identify commits whose immutable file
+	// observations have not yet been materialized. New repositories have no ID yet.
+	var existingRepoID int64
+	repoLookupErr := s.DB.QueryRowContext(ctx, `SELECT id FROM repositories WHERE owner=? AND name=?`, r.Owner, r.Name).Scan(&existingRepoID)
+	if repoLookupErr != nil && repoLookupErr != sql.ErrNoRows {
+		return out, repoLookupErr
+	}
+	// Only use the previously synchronized head as the diff baseline when it
+	// is still reachable and its historical ingestion is already complete.
+	seedHistoricalBaseline := shouldSeedHistoricalBaseline(knownHead, foundKnownHead)
+	knownCommits := map[string]bool{}
+	if repoLookupErr == nil {
+		knownCommits, err = commitKnownSet(ctx, s.DB, existingRepoID, commits)
+		if err != nil {
+			return out, err
+		}
+	}
+	historical, err := s.buildHistoricalSnapshots(ctx, r, commits, knownCommits, seedHistoricalBaseline)
+	if err != nil {
+		return out, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -180,6 +212,9 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 		}
 	}
 	out.HistoricalCommits = len(commits)
+	if err = persistHistoricalSnapshots(ctx, tx, repoID, historical, now); err != nil {
+		return out, fmt.Errorf("persist historical file observations: %w", err)
+	}
 	present := map[string]bool{}
 	for _, entry := range tree.Tree {
 		if entry.Type != "blob" {
@@ -267,5 +302,18 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 		return out, err
 	}
 	out.Commit = head.SHA
+	// Compare configured upstream/fork relations after both repository snapshots
+	// are durable. A missing counterpart is treated as pending and retried when
+	// either side is synchronized again.
+	if _, compareErr := s.CompareRelatedRepositories(ctx, r.Owner, r.Name); compareErr != nil {
+		return out, fmt.Errorf("compare configured upstream/fork snapshots: %w", compareErr)
+	}
 	return out, nil
+}
+
+// shouldSeedHistoricalBaseline prevents a current-head compatibility snapshot
+// from being mistaken for the starting state when a legacy database is backfilled
+// from the beginning of history or when the branch was force-pushed.
+func shouldSeedHistoricalBaseline(storedHead string, foundStoredHead bool) bool {
+	return storedHead != "" && foundStoredHead
 }

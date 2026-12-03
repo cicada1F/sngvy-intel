@@ -1,6 +1,8 @@
 # sngvy-intel
 
-**Version:** 0.1.1-dev (prototype snapshot; not production-ready)
+**Version: 0.1.3-dev**
+
+**Status:** development prototype; not production-ready
 
 Repository intelligence platform for the 13 agreed GitHub repositories, IOC extraction/provenance, CrowdSec staging and a future unified Telegram control plane.
 
@@ -54,10 +56,18 @@ Compose deployment instructions are provisional until the Compose stack and heal
 - Central packet mirroring does not identify a VPN account; RemnaAdmin Node Agent's per-node nDPI/Xray correlation is the attribution path.
 - CrowdSec Hub assets are generated only into local staging.
 
-### GitHub ingestion — 0.1.1-dev
+### GitHub ingestion — 0.1.2-dev
 
-The `internal/githubsync` package now paginates the reachable commit history (up to a fail-closed safety ceiling of 1,000 pages × configured page size) and stores immutable commit metadata. On later syncs it stops when it reaches the repository's previously synchronized head, avoiding a full-history re-read. The latest head's recursive tree is still the only file-tree snapshot materialized by this stage; intermediate commit file diffs and per-commit file observations are not yet implemented.
+The `internal/githubsync` package paginates reachable commit history and stores immutable commit metadata. For each newly discovered commit, it now retrieves that commit's tree and records immutable path-level observations (`present` and `deleted`) in `file_observations`. Unique Git blobs are fetched once and stored in `content_blobs`, keyed by Git blob SHA; each path observation points to the blob used by that commit. `commit_ingestions` marks completed commits, including commits with no selected files, so retries are idempotent. A database upgraded from 0.1.1-dev performs a one-time backfill because that version stored commit metadata but only materialized the latest file snapshot.
 
-For the current head, the engine applies manifest include/exclude patterns, skips unchanged Git blobs, stores changed file observations and deletion tombstones, and refuses truncated recursive trees. Files above 512 KiB are fetched through GitHub's Git Blob API (bounded to GitHub's documented 100 MiB blob ceiling) instead of being silently skipped. UTF-8 content remains readable; byte sequences that are not valid UTF-8 are stored as base64 with an explicit `content_encoding` marker and SHA-256 of the original bytes. SQLite migration 3 adds these metadata columns without dropping existing observations. The Asynq worker uses this shared engine.
+The manifest include/exclude rules apply to every commit. Historical tree truncation fails closed rather than silently persisting incomplete history. Blob retrieval supports GitHub's 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and SHA-256 of the original bytes. The first historical backfill can be API-intensive because it requests one tree per commit and fetches each previously unseen blob.
 
-Still incomplete: non-recursive tree fallback for truncated trees, intermediate commit file diffs, full content-addressed blob deduplication, upstream/fork semantic comparison and analyzer-driven provenance extraction. A history longer than the safety ceiling fails rather than being reported as complete.
+Still incomplete: non-recursive subtree fallback for truncated trees, upstream/fork semantic comparison, analyzer-driven provenance extraction, and SQL/Asynq integration fault tests. A history longer than the configured safety ceiling fails rather than being reported as complete.
+## Historical GitHub file history (0.1.2-dev)
+
+The GitHub sync pipeline now stores per-commit path observations in `file_observations`, including deletion tombstones. Unique Git blobs are retained once in `content_blobs` and reused by Git blob SHA. `commit_ingestions` records completed commits, including commits with no selected files, so a retry does not repeat completed history. Upgrading a 0.1.1-dev database triggers a one-time backfill of reachable commit trees because earlier versions stored commit metadata but only the latest file snapshot. This first backfill can be API-intensive. Recursive trees that GitHub marks as truncated still fail closed; subtree fallback remains future work.
+
+
+## 0.1.3-dev changes
+
+Large repositories whose recursive Git Trees response is truncated are now traversed through non-recursive subtree requests with depth and entry safety limits. The syncer also avoids using a latest-head snapshot as the baseline during legacy full-history backfills. Configured upstream/fork pairs are compared by pinned commit and path, with immutable classifications stored in `repository_comparisons`; these classifications describe code divergence only and are not security verdicts.

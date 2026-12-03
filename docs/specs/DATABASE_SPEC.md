@@ -30,6 +30,20 @@ Foreign keys enabled. Unique constraints on repository owner/name, repository+co
 No automatic deletion of commits, indicator provenance, job/audit events or action approvals in the initial release. Cache and raw external event retention may be bounded only by explicit policy, with summary/hash retained. Backups have independent retention and verification. Retention must never delete source evidence needed by an indicator.
 
 
-### 0.1.1-dev file payload encoding
+### 0.1.2-dev file payload encoding
 
 `files.content` stores UTF-8 text directly when the raw payload is valid UTF-8. Otherwise it stores standard base64. `files.content_encoding` is `utf-8` or `base64`; `files.content_sha256` is the lowercase SHA-256 of the decoded original bytes. Migration 3 adds both columns with backward-compatible defaults. Consumers must decode according to `content_encoding` before parsing or hashing content.
+
+
+### 0.1.2-dev historical GitHub observations
+
+- `content_blobs` stores one immutable payload per Git blob SHA, with explicit content encoding, raw-content SHA-256 and byte size.
+- `file_observations` records the state of a selected path at a specific commit (`present` or `deleted`) and references the Git blob SHA when present.
+- `commit_ingestions` is the durable completion marker for each repository/commit pair, including commits with zero selected paths.
+- These records are append-only. A later commit adds observations; it does not overwrite prior commit facts.
+- `files` remains as the latest-head compatibility snapshot while consumers migrate to `file_observations` and `content_blobs`.
+
+
+### 0.1.3-dev repository comparisons
+
+`repository_comparisons` stores append-only path classifications pinned to one upstream commit and one fork commit. Status is one of `identical`, `modified`, `fork_only`, or `upstream_only`; both Git blob SHAs and both repository IDs are retained. The unique key includes both commit identities and the path, making retries idempotent without overwriting prior comparisons. These rows describe source divergence only and must not be interpreted as maliciousness, IOC confidence, or deployment eligibility.

@@ -69,3 +69,86 @@ func TestGitBlobEndpointDecodesResponse(t *testing.T) {
 		t.Fatalf("unexpected blob: %#v", blob)
 	}
 }
+
+func TestTreeFallsBackToNonRecursiveSubtreeWalk(t *testing.T) {
+	var recursiveCalls, nonRecursiveCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/project/git/trees/root" &&
+			r.URL.Path != "/repos/acme/project/git/trees/subtree" {
+			t.Fatalf("unexpected tree path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("recursive") == "1" {
+			recursiveCalls++
+			_, _ = w.Write([]byte(`{"sha":"root","truncated":true,"tree":[{"path":"partial.txt","type":"blob","sha":"partial"}]}`))
+			return
+		}
+		nonRecursiveCalls++
+		switch r.URL.Path {
+		case "/repos/acme/project/git/trees/root":
+			_, _ = w.Write([]byte(`{"sha":"root","truncated":false,"tree":[{"path":"README.md","type":"blob","sha":"readme"},{"path":"internal","type":"tree","sha":"subtree"}]}`))
+		case "/repos/acme/project/git/trees/subtree":
+			_, _ = w.Write([]byte(`{"sha":"subtree","truncated":false,"tree":[{"path":"main.go","type":"blob","sha":"main"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := New(srv.URL, "", time.Second)
+	tree, err := client.Tree(context.Background(), "acme", "project", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.Truncated {
+		t.Fatal("fallback tree must be complete")
+	}
+	if recursiveCalls != 1 || nonRecursiveCalls != 2 {
+		t.Fatalf("calls recursive=%d non-recursive=%d", recursiveCalls, nonRecursiveCalls)
+	}
+	if len(tree.Tree) != 2 {
+		t.Fatalf("got %d entries, want 2: %#v", len(tree.Tree), tree.Tree)
+	}
+	paths := map[string]bool{}
+	for _, entry := range tree.Tree {
+		paths[entry.Path] = true
+	}
+	if !paths["README.md"] || !paths["internal/main.go"] || paths["partial.txt"] {
+		t.Fatalf("fallback returned wrong paths: %#v", paths)
+	}
+}
+
+func TestTreeFallbackPreservesSharedSubtreeAtDifferentPaths(t *testing.T) {
+	calls := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("recursive") == "1" {
+			_, _ = w.Write([]byte(`{"sha":"root","truncated":true,"tree":[]}`))
+			return
+		}
+		calls[r.URL.Path]++
+		switch r.URL.Path {
+		case "/repos/acme/project/git/trees/root":
+			_, _ = w.Write([]byte(`{"sha":"root","tree":[{"path":"one","type":"tree","sha":"same"},{"path":"two","type":"tree","sha":"same"}]}`))
+		case "/repos/acme/project/git/trees/same":
+			_, _ = w.Write([]byte(`{"sha":"same","tree":[{"path":"file.txt","type":"blob","sha":"blob"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := New(srv.URL, "", time.Second)
+	tree, err := client.Tree(context.Background(), "acme", "project", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, entry := range tree.Tree {
+		paths[entry.Path] = true
+	}
+	if len(paths) != 2 || !paths["one/file.txt"] || !paths["two/file.txt"] {
+		t.Fatalf("shared subtree paths lost: %#v", paths)
+	}
+	if calls["/repos/acme/project/git/trees/same"] != 2 {
+		t.Fatalf("shared subtree should be resolved per path, calls=%d", calls["/repos/acme/project/git/trees/same"])
+	}
+}

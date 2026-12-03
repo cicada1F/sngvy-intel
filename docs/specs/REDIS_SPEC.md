@@ -1,6 +1,6 @@
 # REDIS_SPEC — Redis and Asynq contract
 
-Status: target contract for 0.2.x; not all behavior is implemented in 0.1.1-dev.
+Status: target contract for 0.2.x; not all behavior is implemented in 0.1.2-dev.
 
 ## Responsibility boundary
 

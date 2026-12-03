@@ -2,13 +2,14 @@
 
 This archive is an early development prototype. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
 
-## Present in 0.1.1-dev source
+## Present in 0.1.3-dev source
 
 - Go binary with API, worker, dispatcher, scheduler and Telegram process modes.
 - SQLite schema for repositories, commits, file snapshots, indicators, provenance, jobs, job events, idempotency keys, outbox and audit.
 - Redis/Asynq client and GitHub sync task. API, CLI sync-all and Telegram sync now accept jobs through SQLite transactional outbox; dispatcher leases and publishes with the same durable job ID; expired leases can be reclaimed.
 - Configured list of 13 repositories, including separate dotX12 upstream and sngvy fork entries.
-- GitHub metadata, commit and recursive tree retrieval; transactional latest-commit snapshots with immutable file observations, deletion tombstones and SHA-based incremental downloads. The Asynq worker now uses the shared `githubsync` engine and the authoritative `config/repositories/manifest.yaml` include/exclude policies.
+- GitHub metadata, commit and tree retrieval; recursive tree truncation triggers a bounded non-recursive subtree walk. Transactional latest-commit snapshots plus per-commit immutable file observations and deletion tombstones. Git blobs are stored content-addressably by Git blob SHA and reused across commits. The Asynq worker uses the shared `githubsync` engine and authoritative manifest include/exclude policies.
+- Commit-pinned path-level upstream/fork comparison is implemented for configured relations. `repository_comparisons` stores `identical`, `modified`, `fork_only` and `upstream_only` paths separately for each upstream/fork commit pair. This is source divergence metadata, not IOC classification.
 - Initial IOC extraction for IPv4/CIDR/domain/hash types.
 - Minimal Telegram command handlers and staging file writer.
 
@@ -17,8 +18,8 @@ This archive is an early development prototype. Do not treat every route or feat
 - Outbox has retry scheduling and atomic terminal dead-lettering after 12 dispatcher delivery attempts. Worker failures are recorded as retry_wait and the final Asynq attempt is recorded as dead_letter. Dispatcher crash windows, multi-process contention, Redis failure recovery and duplicate delivery semantics still require full integration/fault-injection tests. API readiness checks SQLite only; queue delivery health must be monitored separately.
 - Only the GitHub sync worker handler is implemented. Separate stage-specific worker binaries/services and handlers for analysis, CrowdSec, integrations, maintenance and notifications are not complete.
 - No complete Asynq inspector/DLQ management, retry lineage, stuck-task recovery or scheduler leader election. Durable dead-letter state is recorded, but operator inspection/replay tooling is not implemented.
-- GitHub ingestion now paginates commit metadata and stores all reachable commits on initial sync (up to 1,000 pages × configured page size); subsequent syncs stop at the previously synchronized head. The current stage still materializes file contents only for the latest head, not each intermediate commit. Large blobs use the Git Blob API up to the API's 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation still fails closed; non-recursive subtree fallback and content-addressed blob deduplication are not implemented. Manifest policies are loaded and applied, but semantic policy fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
-- Deletion tracking and analysis are rudimentary; no complete analyzer profiles or upstream/fork semantic diff.
+- GitHub ingestion paginates commit metadata and materializes selected file observations for each newly discovered commit, oldest-first, including deletion tombstones. Unique Git blobs are stored once in `content_blobs`; per-commit path state is stored in `file_observations`, with `commit_ingestions` markers making restart/backfill idempotent. A one-time backfill is triggered for databases upgraded from 0.1.1-dev. Large blobs use the Git Blob API up to its 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation uses non-recursive subtree fallback with bounded depth/entry count; non-recursive API truncation still fails closed. Manifest semantic fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
+- Deletion tracking and analysis are rudimentary; no complete analyzer profiles. Upstream/fork comparison currently classifies path-level content equality/divergence only; semantic code analysis, merge-base-aware patch attribution and line-level diffs remain open.
 - IOC validation, IPv6 normalization, URL extraction, confidence policy, direction inference and source-specific provenance semantics need completion.
 - CrowdSec Hub full-catalogue sync/dependency validation and per-node installed asset inventory are not complete.
 - CrowdSec LAPI read/control, exact decision preview and multi-admin approvals are not complete in source.
@@ -59,6 +60,17 @@ Added `internal/githubsync` as a transactional snapshot-ingestion engine:
 At 0.1.0-dev, large files were skipped and historical commit pagination was not present. Iteration 0.1.1-dev below adds commit metadata catch-up and binary-safe Git Blob retrieval. Per-commit file diffs, recursive-tree fallback and upstream/fork semantic diffing remain open. SQL integration still needs tests against modernc SQLite once dependencies can be resolved.
 
 
+## Iteration 0.1.2-dev — Historical file observations and content-addressed blobs
+
+Implemented:
+- Every newly ingested commit is materialized oldest-first into immutable `file_observations` rows, including `present` records and deletion tombstones.
+- `content_blobs` stores unique Git blobs by Git blob SHA; a blob shared across multiple commits is fetched once and referenced by multiple observations.
+- `commit_ingestions` records completion even when a commit has no selected paths, making retries and restarts idempotent.
+- Upgrading from 0.1.1-dev triggers a one-time historical backfill because that version retained commit metadata but only materialized the latest head.
+- Tree truncation fails closed before committing the snapshot/history transaction.
+
+Known limitations: historical tree retrieval still requires one Git Trees API request per commit; truncated trees do not yet use subtree fallback. The full history and blob downloads can be API-intensive on first backfill.
+
 ## Iteration 0.1.1-dev — GitHub history metadata and binary-safe current snapshots
 
 Implemented:
@@ -74,3 +86,12 @@ Explicit limitations:
 - Truncated recursive trees still stop the sync; subtree fallback is not yet implemented.
 - GitHub's Git Blob API does not provide an unlimited object size; blobs beyond its 100 MiB limit fail the repository sync rather than being silently dropped.
 - The full dependency-backed test suite and live GitHub/SQLite integration were not executable in the authoring environment because the Go module proxy was unreachable.
+
+
+## Iteration 0.1.3-dev — tree recovery and upstream/fork comparison
+
+Implemented:
+- If GitHub's recursive Git Trees response is truncated, the client discards that partial result and traverses non-recursive tree objects, preserving path prefixes. Shared tree objects are expanded independently at each path. Depth and total-entry limits prevent unbounded traversal; if a non-recursive tree is also truncated, the sync fails closed.
+- Historical baseline selection uses the stored head only when it is still reachable and historical ingestion already exists. Legacy full-history backfill starts empty; after a force-push, the baseline is reconstructed from the newest previously ingested ancestor still reachable on the new branch.
+- Configured upstream/fork relations are compared after durable sync. Comparisons are pinned to both commit SHAs and classify each selected path as identical, modified, fork-only or upstream-only. Rows are immutable and idempotent.
+- This comparison is deliberately not a semantic or security verdict. Both traffic-guard repositories retain independent repository IDs, commits and file provenance.

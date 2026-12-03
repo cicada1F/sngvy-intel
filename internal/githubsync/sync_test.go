@@ -85,3 +85,70 @@ func TestUTF8ContentRemainsReadable(t *testing.T) {
 		t.Fatalf("unexpected SHA-256: %q", digest)
 	}
 }
+
+func TestDeletedPathsTracksOnlyRemovedPaths(t *testing.T) {
+	previous := map[string]bool{"README.md": true, "old.conf": true, "same.yaml": true}
+	current := map[string]bool{"README.md": true, "same.yaml": true, "new.conf": true}
+	got := deletedPaths(previous, current)
+	if len(got) != 1 || got[0] != "old.conf" {
+		t.Fatalf("deletedPaths()=%v, want [old.conf]", got)
+	}
+}
+
+func TestDeletedPathsEmptyOnFirstSnapshot(t *testing.T) {
+	if got := deletedPaths(nil, map[string]bool{"README.md": true}); len(got) != 0 {
+		t.Fatalf("first snapshot must not invent deletions: %v", got)
+	}
+}
+
+func TestHistoricalBaselineOnlyUsesReachablePreviouslySyncedHead(t *testing.T) {
+	cases := []struct {
+		name  string
+		head  string
+		found bool
+		want  bool
+	}{
+		{name: "first sync", want: false},
+		{name: "legacy backfill", head: "newest-head", found: false, want: false},
+		{name: "force pushed branch", head: "old-head", found: false, want: false},
+		{name: "incremental sync", head: "stored-head", found: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldSeedHistoricalBaseline(tc.head, tc.found); got != tc.want {
+				t.Fatalf("shouldSeedHistoricalBaseline(%q,%v)=%v, want %v", tc.head, tc.found, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompareFileStatesClassifiesForkContributionWithoutIOCJudgement(t *testing.T) {
+	upstream := map[string]string{
+		"README.md": "same-sha",
+		"main.go":   "upstream-sha",
+		"old.go":    "old-sha",
+	}
+	fork := map[string]string{
+		"README.md": "same-sha",
+		"main.go":   "fork-sha",
+		"extra.go":  "extra-sha",
+	}
+	got := CompareFileStates(upstream, fork)
+	if len(got) != 4 {
+		t.Fatalf("got %d path differences, want 4: %#v", len(got), got)
+	}
+	want := map[string]string{
+		"README.md": "identical",
+		"main.go":   "modified",
+		"old.go":    "upstream_only",
+		"extra.go":  "fork_only",
+	}
+	for _, diff := range got {
+		if diff.Status != want[diff.Path] {
+			t.Errorf("%s status=%q, want %q", diff.Path, diff.Status, want[diff.Path])
+		}
+	}
+	if got[0].Path != "README.md" || got[1].Path != "extra.go" || got[2].Path != "main.go" || got[3].Path != "old.go" {
+		t.Fatalf("comparison output is not deterministic: %#v", got)
+	}
+}

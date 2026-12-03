@@ -42,6 +42,13 @@ func (s *Store) Migrate(ctx context.Context) error {
  CREATE TABLE IF NOT EXISTS repositories(id INTEGER PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, branch TEXT NOT NULL, profile TEXT NOT NULL, upstream TEXT NOT NULL DEFAULT '', last_commit TEXT NOT NULL DEFAULT '', last_synced_at TEXT, UNIQUE(owner,name));
  CREATE TABLE IF NOT EXISTS commits(id INTEGER PRIMARY KEY, repository_id INTEGER NOT NULL REFERENCES repositories(id), sha TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', committed_at TEXT, observed_at TEXT NOT NULL, UNIQUE(repository_id,sha));
  CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, repository_id INTEGER NOT NULL REFERENCES repositories(id), path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'present', observed_at TEXT NOT NULL, UNIQUE(repository_id,path,commit_sha));
+ CREATE TABLE IF NOT EXISTS content_blobs(git_blob_sha TEXT PRIMARY KEY, content TEXT NOT NULL, content_encoding TEXT NOT NULL, content_sha256 TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS file_observations(id INTEGER PRIMARY KEY, repository_id INTEGER NOT NULL REFERENCES repositories(id), path TEXT NOT NULL, commit_sha TEXT NOT NULL, git_blob_sha TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, observed_at TEXT NOT NULL, UNIQUE(repository_id,path,commit_sha));
+ CREATE TABLE IF NOT EXISTS commit_ingestions(repository_id INTEGER NOT NULL REFERENCES repositories(id), commit_sha TEXT NOT NULL, completed_at TEXT NOT NULL, file_count INTEGER NOT NULL DEFAULT 0, deletion_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(repository_id,commit_sha));
+ CREATE TABLE IF NOT EXISTS repository_comparisons(id INTEGER PRIMARY KEY, upstream_repository_id INTEGER NOT NULL REFERENCES repositories(id), upstream_commit_sha TEXT NOT NULL, fork_repository_id INTEGER NOT NULL REFERENCES repositories(id), fork_commit_sha TEXT NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('identical','modified','fork_only','upstream_only')), upstream_blob_sha TEXT NOT NULL DEFAULT '', fork_blob_sha TEXT NOT NULL DEFAULT '', compared_at TEXT NOT NULL, UNIQUE(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path));
+ CREATE INDEX IF NOT EXISTS idx_repository_comparisons_fork ON repository_comparisons(fork_repository_id,fork_commit_sha,status);
+ CREATE INDEX IF NOT EXISTS idx_file_observations_commit ON file_observations(repository_id,commit_sha,state);
+ CREATE INDEX IF NOT EXISTS idx_file_observations_path ON file_observations(repository_id,path,commit_sha);
  CREATE TABLE IF NOT EXISTS indicators(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, direction TEXT NOT NULL DEFAULT 'unknown', confidence REAL NOT NULL DEFAULT 0.5, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, UNIQUE(kind,value,direction));
  CREATE TABLE IF NOT EXISTS provenance(id INTEGER PRIMARY KEY, indicator_id INTEGER NOT NULL REFERENCES indicators(id), repository_id INTEGER NOT NULL REFERENCES repositories(id), file_path TEXT NOT NULL, commit_sha TEXT NOT NULL, observed_at TEXT NOT NULL, UNIQUE(indicator_id,repository_id,file_path,commit_sha));
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, task_type TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT NOT NULL DEFAULT '');
@@ -111,6 +118,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(5,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,?)`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

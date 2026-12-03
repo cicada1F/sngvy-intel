@@ -106,10 +106,85 @@ func (c *Client) CommitsPage(ctx context.Context, owner, repo, branch string, pe
 	e := c.get(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/commits?"+p.Encode(), &v)
 	return v, e
 }
+
+const (
+	maxTreeEntries = 1_000_000
+	maxTreeDepth   = 128
+)
+
 func (c *Client) Tree(ctx context.Context, owner, repo, sha string) (Tree, error) {
-	var v Tree
-	e := c.get(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/git/trees/"+url.PathEscape(sha)+"?recursive=1", &v)
-	return v, e
+	root, err := c.getTree(ctx, owner, repo, sha, true)
+	if err != nil {
+		return Tree{}, err
+	}
+	if !root.Truncated {
+		return root, nil
+	}
+	if root.SHA == "" {
+		return Tree{}, fmt.Errorf("GitHub returned a truncated tree without its root SHA")
+	}
+
+	// GitHub may truncate recursive trees for large repositories. Rebuild the
+	// complete path list by walking non-recursive tree objects. Never mix the
+	// partial recursive response into the result.
+	complete := Tree{SHA: root.SHA, URL: root.URL, Tree: make([]TreeEntry, 0, len(root.Tree))}
+	visited := make(map[string]bool)
+	var walk func(treeSHA, prefix string, depth int) error
+	walk = func(treeSHA, prefix string, depth int) error {
+		if depth > maxTreeDepth {
+			return fmt.Errorf("Git tree nesting exceeds safety limit (%d)", maxTreeDepth)
+		}
+		visitKey := treeSHA + "\x00" + prefix
+		if visited[visitKey] {
+			return nil
+		}
+		visited[visitKey] = true
+		node, err := c.getTree(ctx, owner, repo, treeSHA, false)
+		if err != nil {
+			return fmt.Errorf("load non-recursive tree %s: %w", treeSHA, err)
+		}
+		if node.Truncated {
+			return fmt.Errorf("non-recursive tree %s is also truncated; GitHub tree limit prevents complete traversal", treeSHA)
+		}
+		for _, entry := range node.Tree {
+			if entry.Path == "" {
+				return fmt.Errorf("GitHub returned an empty path in tree %s", treeSHA)
+			}
+			if prefix != "" {
+				entry.Path = prefix + "/" + entry.Path
+			}
+			if entry.Type == "tree" {
+				if entry.SHA == "" {
+					return fmt.Errorf("tree entry %q has no SHA", entry.Path)
+				}
+				if err := walk(entry.SHA, entry.Path, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			complete.Tree = append(complete.Tree, entry)
+			if len(complete.Tree) > maxTreeEntries {
+				return fmt.Errorf("Git tree exceeds safety limit (%d entries)", maxTreeEntries)
+			}
+		}
+		return nil
+	}
+	if err := walk(root.SHA, "", 0); err != nil {
+		return Tree{}, err
+	}
+	return complete, nil
+}
+
+func (c *Client) getTree(ctx context.Context, owner, repo, sha string, recursive bool) (Tree, error) {
+	var tree Tree
+	endpoint := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/git/trees/" + url.PathEscape(sha)
+	if recursive {
+		endpoint += "?recursive=1"
+	}
+	if err := c.get(ctx, endpoint, &tree); err != nil {
+		return Tree{}, err
+	}
+	return tree, nil
 }
 func (c *Client) Blob(ctx context.Context, owner, repo, sha string) (Blob, error) {
 	var v Blob

@@ -50,11 +50,20 @@ type Content struct {
 	SHA         string `json:"sha"`
 	DownloadURL string `json:"download_url"`
 }
+type Blob struct {
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+	Size     int64  `json:"size"`
+	SHA      string `json:"sha"`
+}
 
 func New(base, token string, timeout time.Duration) *Client {
 	return &Client{BaseURL: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: timeout}}
 }
 func (c *Client) get(ctx context.Context, path string, out any) error {
+	return c.getLimit(ctx, path, out, 16<<20)
+}
+func (c *Client) getLimit(ctx context.Context, path string, out any, limit int64) error {
 	u := c.BaseURL + path
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if e != nil {
@@ -75,7 +84,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("GitHub API %s: %s", resp.Status, strings.TrimSpace(string(b)))
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out)
 }
 func (c *Client) Repo(ctx context.Context, owner, repo string) (Repository, error) {
 	var v Repository
@@ -83,14 +92,30 @@ func (c *Client) Repo(ctx context.Context, owner, repo string) (Repository, erro
 	return v, e
 }
 func (c *Client) Commits(ctx context.Context, owner, repo, branch string, perPage int) ([]Commit, error) {
+	return c.CommitsPage(ctx, owner, repo, branch, perPage, 1)
+}
+func (c *Client) CommitsPage(ctx context.Context, owner, repo, branch string, perPage, page int) ([]Commit, error) {
+	if perPage < 1 || perPage > 100 {
+		perPage = 100
+	}
+	if page < 1 {
+		page = 1
+	}
 	var v []Commit
-	p := url.Values{"sha": {branch}, "per_page": {fmt.Sprint(perPage)}}
+	p := url.Values{"sha": {branch}, "per_page": {fmt.Sprint(perPage)}, "page": {fmt.Sprint(page)}}
 	e := c.get(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/commits?"+p.Encode(), &v)
 	return v, e
 }
 func (c *Client) Tree(ctx context.Context, owner, repo, sha string) (Tree, error) {
 	var v Tree
 	e := c.get(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/git/trees/"+url.PathEscape(sha)+"?recursive=1", &v)
+	return v, e
+}
+func (c *Client) Blob(ctx context.Context, owner, repo, sha string) (Blob, error) {
+	var v Blob
+	// GitHub's Git Blob API supports blobs up to 100 MiB; the JSON/base64
+	// envelope is larger than the raw object, so allow a bounded 140 MiB response.
+	e := c.getLimit(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/git/blobs/"+url.PathEscape(sha), &v, 140<<20)
 	return v, e
 }
 func (c *Client) File(ctx context.Context, owner, repo, path, ref string) (Content, error) {

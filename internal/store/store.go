@@ -73,6 +73,44 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	// Forward-only migration: retain the original content column for compatibility,
+	// while explicitly marking base64-encoded binary payloads and their raw SHA-256.
+	for _, column := range []struct{ name, definition string }{
+		{"content_encoding", "TEXT NOT NULL DEFAULT 'utf-8'"},
+		{"content_sha256", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		rows, queryErr := s.DB.QueryContext(ctx, `PRAGMA table_info(files)`)
+		if queryErr != nil {
+			return queryErr
+		}
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var dflt sql.NullString
+			if scanErr := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			if name == column.name {
+				found = true
+			}
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
+		if !found {
+			if _, alterErr := s.DB.ExecContext(ctx, `ALTER TABLE files ADD COLUMN `+column.name+` `+column.definition); alterErr != nil {
+				return fmt.Errorf("add files.%s: %w", column.name, alterErr)
+			}
+		}
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,?)`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

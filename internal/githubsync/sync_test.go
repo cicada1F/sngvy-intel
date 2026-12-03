@@ -45,3 +45,43 @@ func TestManifestGlobRecursiveAndRootFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeGitContentBase64WithWrappedLines(t *testing.T) {
+	got, err := decodeGitContent("AAEC\nAw==\r\n", "base64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0, 1, 2, 3}
+	if string(got) != string(want) {
+		t.Fatalf("decoded %v, want %v", got, want)
+	}
+}
+
+func TestBinaryContentIsStoredLosslesslyAsBase64(t *testing.T) {
+	original := []byte{0, 0xff, 0x10, 0x80, 0x00}
+	stored, encoding, digest := encodeStoredContent(original)
+	if encoding != "base64" {
+		t.Fatalf("encoding=%q, want base64", encoding)
+	}
+	decoded, err := decodeGitContent(stored, encoding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded) != string(original) {
+		t.Fatalf("binary roundtrip mismatch: %v != %v", decoded, original)
+	}
+	if len(digest) != 64 {
+		t.Fatalf("unexpected SHA-256: %q", digest)
+	}
+}
+
+func TestUTF8ContentRemainsReadable(t *testing.T) {
+	original := []byte("hello, мир\n")
+	stored, encoding, digest := encodeStoredContent(original)
+	if encoding != "utf-8" || stored != string(original) {
+		t.Fatalf("unexpected UTF-8 storage: %q %q", stored, encoding)
+	}
+	if len(digest) != 64 {
+		t.Fatalf("unexpected SHA-256: %q", digest)
+	}
+}

@@ -28,3 +28,8 @@ Foreign keys enabled. Unique constraints on repository owner/name, repository+co
 ## Retention
 
 No automatic deletion of commits, indicator provenance, job/audit events or action approvals in the initial release. Cache and raw external event retention may be bounded only by explicit policy, with summary/hash retained. Backups have independent retention and verification. Retention must never delete source evidence needed by an indicator.
+
+
+### 0.1.1-dev file payload encoding
+
+`files.content` stores UTF-8 text directly when the raw payload is valid UTF-8. Otherwise it stores standard base64. `files.content_encoding` is `utf-8` or `base64`; `files.content_sha256` is the lowercase SHA-256 of the decoded original bytes. Migration 3 adds both columns with backward-compatible defaults. Consumers must decode according to `content_encoding` before parsing or hashing content.

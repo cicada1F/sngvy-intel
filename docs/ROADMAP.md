@@ -2,7 +2,7 @@
 
 This archive is an early development prototype. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
 
-## Present in 0.1.0-dev source
+## Present in 0.1.1-dev source
 
 - Go binary with API, worker, dispatcher, scheduler and Telegram process modes.
 - SQLite schema for repositories, commits, file snapshots, indicators, provenance, jobs, job events, idempotency keys, outbox and audit.
@@ -17,7 +17,7 @@ This archive is an early development prototype. Do not treat every route or feat
 - Outbox has retry scheduling and atomic terminal dead-lettering after 12 dispatcher delivery attempts. Worker failures are recorded as retry_wait and the final Asynq attempt is recorded as dead_letter. Dispatcher crash windows, multi-process contention, Redis failure recovery and duplicate delivery semantics still require full integration/fault-injection tests. API readiness checks SQLite only; queue delivery health must be monitored separately.
 - Only the GitHub sync worker handler is implemented. Separate stage-specific worker binaries/services and handlers for analysis, CrowdSec, integrations, maintenance and notifications are not complete.
 - No complete Asynq inspector/DLQ management, retry lineage, stuck-task recovery or scheduler leader election. Durable dead-letter state is recorded, but operator inspection/replay tooling is not implemented.
-- GitHub commit pagination/catch-up is still incomplete: the current sync snapshots the latest commit, not every missed intermediate commit. Large blobs above 512 KiB are intentionally skipped; binary-safe blob storage, Git tree fallback and content-addressed storage remain incomplete. Manifest policies are loaded and applied, but semantic policy fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
+- GitHub ingestion now paginates commit metadata and stores all reachable commits on initial sync (up to 1,000 pages × configured page size); subsequent syncs stop at the previously synchronized head. The current stage still materializes file contents only for the latest head, not each intermediate commit. Large blobs use the Git Blob API up to the API's 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation still fails closed; non-recursive subtree fallback and content-addressed blob deduplication are not implemented. Manifest policies are loaded and applied, but semantic policy fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
 - Deletion tracking and analysis are rudimentary; no complete analyzer profiles or upstream/fork semantic diff.
 - IOC validation, IPv6 normalization, URL extraction, confidence policy, direction inference and source-specific provenance semantics need completion.
 - CrowdSec Hub full-catalogue sync/dependency validation and per-node installed asset inventory are not complete.
@@ -52,8 +52,25 @@ Added `internal/githubsync` as a transactional snapshot-ingestion engine:
 - Reads the selected commit's recursive Git tree and refuses truncated trees rather than silently persisting incomplete snapshots.
 - Applies include/exclude manifest patterns (including recursive `**/` and directory exclusions).
 - Fetches only files whose Git blob SHA differs from the latest stored observation.
-- Decodes GitHub Contents API base64 payloads and stores immutable per-commit file observations.
+- Decodes GitHub Contents API base64 payloads and stores immutable current-head file observations.
 - Records deletion tombstones and updates the repository's last successfully synchronized commit only in the same SQLite transaction.
 - Adds an audit event with snapshot counts.
 
-The engine is now wired into the Asynq worker. The executable loads the authoritative repository manifest from `config/repositories/manifest.yaml` (override with `SNGVY_REPOSITORY_MANIFEST`), and the worker passes each repository’s include/exclude patterns and upstream metadata to the shared engine. Files larger than 512 KiB are skipped deliberately to avoid Contents API size failures. Paginated historical catch-up, tree/blob fallback, binary-safe content storage and upstream/fork semantic diffing remain open work. SQL integration still needs tests against modernc SQLite once dependencies can be resolved.
+At 0.1.0-dev, large files were skipped and historical commit pagination was not present. Iteration 0.1.1-dev below adds commit metadata catch-up and binary-safe Git Blob retrieval. Per-commit file diffs, recursive-tree fallback and upstream/fork semantic diffing remain open. SQL integration still needs tests against modernc SQLite once dependencies can be resolved.
+
+
+## Iteration 0.1.1-dev — GitHub history metadata and binary-safe current snapshots
+
+Implemented:
+- GitHub commit listing now supports `page` and `per_page`; the syncer walks pages until it reaches the last successfully synchronized head or the end of reachable history.
+- Initial sync persists commit metadata for the reachable history. Later syncs fetch only commits newer than the stored head. A 1,000-page ceiling fails closed instead of silently claiming complete history.
+- Current-head files larger than 512 KiB are retrieved through the Git Blob API rather than skipped; responses are bounded to 140 MiB to accommodate the base64 JSON envelope for GitHub's 100 MiB blob limit.
+- File observations carry `content_encoding` and SHA-256 of original bytes. Invalid UTF-8 content is stored as base64, preserving the original byte sequence.
+- SQLite migration 3 adds the content metadata columns to existing databases without rewriting or deleting historical rows.
+- Tests cover GitHub pagination parameters, Git Blob response decoding, base64 line wrapping, binary round-trip preservation and UTF-8 readability.
+
+Explicit limitations:
+- Only commit metadata is caught up historically. File trees/content are materialized for the current head only; per-commit additions/modifications/deletions and historical file provenance still need a separate diff ingestion stage.
+- Truncated recursive trees still stop the sync; subtree fallback is not yet implemented.
+- GitHub's Git Blob API does not provide an unlimited object size; blobs beyond its 100 MiB limit fail the repository sync rather than being silently dropped.
+- The full dependency-backed test suite and live GitHub/SQLite integration were not executable in the authoring environment because the Go module proxy was unreachable.

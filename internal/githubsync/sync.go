@@ -2,12 +2,15 @@ package githubsync
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gh "git.cherryon.art/cherrygit/sngvy-intel/internal/github"
 )
@@ -18,9 +21,10 @@ type Repository struct {
 }
 type Source interface {
 	Repo(context.Context, string, string) (gh.Repository, error)
-	Commits(context.Context, string, string, string, int) ([]gh.Commit, error)
+	CommitsPage(context.Context, string, string, string, int, int) ([]gh.Commit, error)
 	Tree(context.Context, string, string, string) (gh.Tree, error)
 	File(context.Context, string, string, string, string) (gh.Content, error)
+	Blob(context.Context, string, string, string) (gh.Blob, error)
 }
 type Syncer struct {
 	DB      *sql.DB
@@ -31,6 +35,7 @@ type Result struct {
 	Repository                              string
 	Commit                                  string
 	Downloaded, Unchanged, Deleted, Skipped int
+	HistoricalCommits                       int
 }
 
 func matches(patterns []string, name string) bool {
@@ -58,8 +63,29 @@ func selected(r Repository, name string) bool {
 	return include && !matches(r.Exclude, name)
 }
 
-// Run records an immutable snapshot for the newest commit. Existing blobs are fetched only
-// when their Git tree SHA changes; deletions are represented as tombstone observations.
+func decodeGitContent(encoded, encoding string) ([]byte, error) {
+	switch encoding {
+	case "base64":
+		return base64.StdEncoding.DecodeString(strings.NewReplacer("\n", "", "\r", "").Replace(encoded))
+	case "":
+		return []byte(encoded), nil
+	default:
+		return nil, fmt.Errorf("unsupported GitHub content encoding %q", encoding)
+	}
+}
+
+func encodeStoredContent(body []byte) (string, string, string) {
+	stored, encoding := string(body), "utf-8"
+	if !utf8.Valid(body) {
+		stored, encoding = base64.StdEncoding.EncodeToString(body), "base64"
+	}
+	digest := sha256.Sum256(body)
+	return stored, encoding, hex.EncodeToString(digest[:])
+}
+
+// Run stores commit metadata for the full reachable history (or only commits newer than
+// the previous successful head) and an immutable file snapshot for the current head.
+// Intermediate per-commit file diffs are a separate pipeline stage and are not implied here.
 func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	var out Result
 	out.Repository = r.Owner + "/" + r.Name
@@ -81,9 +107,34 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	if n < 1 || n > 100 {
 		n = 100
 	}
-	commits, err := s.Source.Commits(ctx, r.Owner, r.Name, branch, n)
-	if err != nil {
-		return out, err
+	// Stop paging at the last successfully synchronized head. On first sync this
+	// walks the reachable history; later syncs fetch only commits added since that head.
+	knownHead := ""
+	lookupErr := s.DB.QueryRowContext(ctx, `SELECT last_commit FROM repositories WHERE owner=? AND name=?`, r.Owner, r.Name).Scan(&knownHead)
+	if lookupErr != nil && lookupErr != sql.ErrNoRows {
+		return out, lookupErr
+	}
+	commits := make([]gh.Commit, 0, n)
+	foundKnownHead := false
+	const maxHistoryPages = 1000
+	for page := 1; page <= maxHistoryPages; page++ {
+		batch, pageErr := s.Source.CommitsPage(ctx, r.Owner, r.Name, branch, n, page)
+		if pageErr != nil {
+			return out, fmt.Errorf("list commits page %d: %w", page, pageErr)
+		}
+		for _, commit := range batch {
+			commits = append(commits, commit)
+			if knownHead != "" && commit.SHA == knownHead {
+				foundKnownHead = true
+				break
+			}
+		}
+		if foundKnownHead || len(batch) < n {
+			break
+		}
+		if page == maxHistoryPages {
+			return out, fmt.Errorf("commit history exceeds safety limit (%d pages); refusing partial history", maxHistoryPages)
+		}
 	}
 	if len(commits) == 0 {
 		return out, fmt.Errorf("repository has no commits")
@@ -119,9 +170,16 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	if _, err = tx.ExecContext(ctx, `UPDATE repositories SET branch=?,profile=?,upstream=? WHERE id=?`, branch, r.Profile, r.Upstream, repoID); err != nil {
 		return out, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO commits(repository_id,sha,message,author,committed_at,observed_at) VALUES(?,?,?,?,?,?)`, repoID, head.SHA, head.CommitData.Message, head.CommitData.Author.Name, head.CommitData.Author.Date.UTC().Format(time.RFC3339Nano), now); err != nil {
-		return out, err
+	for _, commit := range commits {
+		committedAt := ""
+		if !commit.CommitData.Author.Date.IsZero() {
+			committedAt = commit.CommitData.Author.Date.UTC().Format(time.RFC3339Nano)
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO commits(repository_id,sha,message,author,committed_at,observed_at) VALUES(?,?,?,?,?,?)`, repoID, commit.SHA, commit.CommitData.Message, commit.CommitData.Author.Name, committedAt, now); err != nil {
+			return out, fmt.Errorf("store commit %s: %w", commit.SHA, err)
+		}
 	}
+	out.HistoricalCommits = len(commits)
 	present := map[string]bool{}
 	for _, entry := range tree.Tree {
 		if entry.Type != "blob" {
@@ -132,12 +190,6 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 			continue
 		}
 		present[entry.Path] = true
-		// GitHub's Contents API has a practical size ceiling; avoid downloading
-		// oversized blobs and record them as skipped rather than failing the repo.
-		if entry.Size > 512*1024 {
-			out.Skipped++
-			continue
-		}
 		var oldSHA string
 		e := tx.QueryRowContext(ctx, `SELECT sha FROM files WHERE repository_id=? AND path=? ORDER BY id DESC LIMIT 1`, repoID, entry.Path).Scan(&oldSHA)
 		if e == nil && oldSHA == entry.SHA {
@@ -153,24 +205,28 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 		if e != nil && e != sql.ErrNoRows {
 			return out, e
 		}
-		content, e := s.Source.File(ctx, r.Owner, r.Name, entry.Path, head.SHA)
-		if e != nil {
-			return out, fmt.Errorf("download %s: %w", entry.Path, e)
-		}
-		raw := strings.ReplaceAll(content.Content, "\n", "")
+		var encoded, encoding string
 		var body []byte
-		switch content.Encoding {
-		case "base64":
-			body, e = base64.StdEncoding.DecodeString(raw)
-			if e != nil {
-				return out, fmt.Errorf("decode %s: %w", entry.Path, e)
+		var decodeErr error
+		if entry.Size > 512*1024 {
+			blob, blobErr := s.Source.Blob(ctx, r.Owner, r.Name, entry.SHA)
+			if blobErr != nil {
+				return out, fmt.Errorf("download Git blob %s (%s): %w", entry.Path, entry.SHA, blobErr)
 			}
-		case "":
-			body = []byte(content.Content)
-		default:
-			return out, fmt.Errorf("unsupported GitHub content encoding %q for %s", content.Encoding, entry.Path)
+			encoded, encoding = blob.Content, blob.Encoding
+		} else {
+			content, fileErr := s.Source.File(ctx, r.Owner, r.Name, entry.Path, head.SHA)
+			if fileErr != nil {
+				return out, fmt.Errorf("download %s: %w", entry.Path, fileErr)
+			}
+			encoded, encoding = content.Content, content.Encoding
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO files(repository_id,path,sha,size,content,commit_sha,state,observed_at) VALUES(?,?,?,?,?,?, 'present',?)`, repoID, entry.Path, entry.SHA, len(body), string(body), head.SHA, now); e != nil {
+		body, decodeErr = decodeGitContent(encoded, encoding)
+		if decodeErr != nil {
+			return out, fmt.Errorf("decode %s: %w", entry.Path, decodeErr)
+		}
+		stored, storedEncoding, contentSHA256 := encodeStoredContent(body)
+		if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO files(repository_id,path,sha,size,content,commit_sha,state,observed_at,content_encoding,content_sha256) VALUES(?,?,?,?,?,?, 'present',?,?,?)`, repoID, entry.Path, entry.SHA, len(body), stored, head.SHA, now, storedEncoding, contentSHA256); e != nil {
 			return out, e
 		}
 		out.Downloaded++

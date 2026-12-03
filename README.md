@@ -1,6 +1,6 @@
 # sngvy-intel
 
-**Version:** 0.1.0-dev (prototype snapshot; not production-ready)
+**Version:** 0.1.1-dev (prototype snapshot; not production-ready)
 
 Repository intelligence platform for the 13 agreed GitHub repositories, IOC extraction/provenance, CrowdSec staging and a future unified Telegram control plane.
 
@@ -54,6 +54,10 @@ Compose deployment instructions are provisional until the Compose stack and heal
 - Central packet mirroring does not identify a VPN account; RemnaAdmin Node Agent's per-node nDPI/Xray correlation is the attribution path.
 - CrowdSec Hub assets are generated only into local staging.
 
-### GitHub ingestion foundation
+### GitHub ingestion — 0.1.1-dev
 
-The `internal/githubsync` package provides a transactional latest-commit snapshot engine. It resolves automatic default branches, applies the authoritative repository include/exclude patterns loaded from `config/repositories/manifest.yaml`, skips unchanged Git blobs, stores changed file observations and deletion tombstones, and refuses truncated Git trees. The Asynq worker is wired to this shared engine. Files larger than 512 KiB are skipped intentionally; paginated commit catch-up, binary-safe blob storage, oversized-blob fallback and upstream/fork semantic comparison remain incomplete.
+The `internal/githubsync` package now paginates the reachable commit history (up to a fail-closed safety ceiling of 1,000 pages × configured page size) and stores immutable commit metadata. On later syncs it stops when it reaches the repository's previously synchronized head, avoiding a full-history re-read. The latest head's recursive tree is still the only file-tree snapshot materialized by this stage; intermediate commit file diffs and per-commit file observations are not yet implemented.
+
+For the current head, the engine applies manifest include/exclude patterns, skips unchanged Git blobs, stores changed file observations and deletion tombstones, and refuses truncated recursive trees. Files above 512 KiB are fetched through GitHub's Git Blob API (bounded to GitHub's documented 100 MiB blob ceiling) instead of being silently skipped. UTF-8 content remains readable; byte sequences that are not valid UTF-8 are stored as base64 with an explicit `content_encoding` marker and SHA-256 of the original bytes. SQLite migration 3 adds these metadata columns without dropping existing observations. The Asynq worker uses this shared engine.
+
+Still incomplete: non-recursive tree fallback for truncated trees, intermediate commit file diffs, full content-addressed blob deduplication, upstream/fork semantic comparison and analyzer-driven provenance extraction. A history longer than the safety ceiling fails rather than being reported as complete.

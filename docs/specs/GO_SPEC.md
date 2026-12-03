@@ -1,6 +1,6 @@
 # GO_SPEC — process and package contracts
 
-Status: target implementation contract; 0.1.0-dev contains only a subset.
+Status: target implementation contract; 0.1.1-dev contains only a subset.
 
 ## Process modes
 

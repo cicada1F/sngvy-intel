@@ -32,3 +32,40 @@ func TestCommitsUsesConfiguredBranchAndBearerToken(t *testing.T) {
 		t.Fatalf("unexpected commits: %#v", commits)
 	}
 }
+
+func TestCommitsPageUsesPaginationParameters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("page"); got != "3" {
+			t.Fatalf("page=%q, want 3", got)
+		}
+		if got := r.URL.Query().Get("per_page"); got != "50" {
+			t.Fatalf("per_page=%q, want 50", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "", time.Second)
+	if _, err := c.CommitsPage(context.Background(), "acme", "project", "main", 50, 3); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitBlobEndpointDecodesResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/project/git/blobs/deadbeef" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sha":"deadbeef","size":3,"encoding":"base64","content":"AAEC"}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "", time.Second)
+	blob, err := c.Blob(context.Background(), "acme", "project", "deadbeef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blob.Encoding != "base64" || blob.Content != "AAEC" || blob.Size != 3 {
+		t.Fatalf("unexpected blob: %#v", blob)
+	}
+}

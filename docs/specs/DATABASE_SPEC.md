@@ -47,3 +47,8 @@ No automatic deletion of commits, indicator provenance, job/audit events or acti
 ### 0.1.3-dev repository comparisons
 
 `repository_comparisons` stores append-only path classifications pinned to one upstream commit and one fork commit. Status is one of `identical`, `modified`, `fork_only`, or `upstream_only`; both Git blob SHAs and both repository IDs are retained. The unique key includes both commit identities and the path, making retries idempotent without overwriting prior comparisons. These rows describe source divergence only and must not be interpreted as maliciousness, IOC confidence, or deployment eligibility.
+
+
+### 0.1.4-dev analyzer provenance
+
+Migration 7 adds `indicator_observations`, an append-only per-file/per-commit record containing source semantics, analyzer/policy version, source classification, direction, confidence, content SHA-256 and observed time. `analysis_run_keys` provides a unique identity without deleting legacy run records. `analysis_runs` is uniquely identified by repository, commit, profile and analyzer version. Aggregate `indicators` are deduplicated by kind/value/direction, while observations preserve every distinct source path and commit. Source classification is not a maliciousness verdict.

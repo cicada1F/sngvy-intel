@@ -2,7 +2,7 @@
 
 This archive is an early development prototype. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
 
-## Present in 0.1.3-dev source
+## Present in 0.1.4-dev source
 
 - Go binary with API, worker, dispatcher, scheduler and Telegram process modes.
 - SQLite schema for repositories, commits, file snapshots, indicators, provenance, jobs, job events, idempotency keys, outbox and audit.
@@ -10,7 +10,9 @@ This archive is an early development prototype. Do not treat every route or feat
 - Configured list of 13 repositories, including separate dotX12 upstream and sngvy fork entries.
 - GitHub metadata, commit and tree retrieval; recursive tree truncation triggers a bounded non-recursive subtree walk. Transactional latest-commit snapshots plus per-commit immutable file observations and deletion tombstones. Git blobs are stored content-addressably by Git blob SHA and reused across commits. The Asynq worker uses the shared `githubsync` engine and authoritative manifest include/exclude policies.
 - Commit-pinned path-level upstream/fork comparison is implemented for configured relations. `repository_comparisons` stores `identical`, `modified`, `fork_only` and `upstream_only` paths separately for each upstream/fork commit pair. This is source divergence metadata, not IOC classification.
-- Initial IOC extraction for IPv4/CIDR/domain/hash types.
+- Initial typed IOC extraction for IPv4/IPv6/CIDR/domain/URL/hash types.
+- Manifest source semantics and output types are now loaded rather than discarded.
+- Initial analysis runner processes every ingested commit, records analysis runs, indicators, immutable source-specific indicator observations and provenance. Spamhaus direction is kept outbound; AntiScanner remains candidate-only; Russian subnet ranges remain geographic references; BitTorrent/DHT references are not treated as malicious.
 - Minimal Telegram command handlers and staging file writer.
 
 ## Known gaps — not yet complete
@@ -19,8 +21,9 @@ This archive is an early development prototype. Do not treat every route or feat
 - Only the GitHub sync worker handler is implemented. Separate stage-specific worker binaries/services and handlers for analysis, CrowdSec, integrations, maintenance and notifications are not complete.
 - No complete Asynq inspector/DLQ management, retry lineage, stuck-task recovery or scheduler leader election. Durable dead-letter state is recorded, but operator inspection/replay tooling is not implemented.
 - GitHub ingestion paginates commit metadata and materializes selected file observations for each newly discovered commit, oldest-first, including deletion tombstones. Unique Git blobs are stored once in `content_blobs`; per-commit path state is stored in `file_observations`, with `commit_ingestions` markers making restart/backfill idempotent. A one-time backfill is triggered for databases upgraded from 0.1.1-dev. Large blobs use the Git Blob API up to its 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation uses non-recursive subtree fallback with bounded depth/entry count; non-recursive API truncation still fails closed. Manifest semantic fields (such as repository `semantics` and `outputs`) are not yet consumed by analyzers.
-- Deletion tracking and analysis are rudimentary; no complete analyzer profiles. Upstream/fork comparison currently classifies path-level content equality/divergence only; semantic code analysis, merge-base-aware patch attribution and line-level diffs remain open.
-- IOC validation, IPv6 normalization, URL extraction, confidence policy, direction inference and source-specific provenance semantics need completion.
+- Analysis is an initial generic text extractor, not a complete set of repository-specific analyzers. It runs inline after GitHub sync in the same worker task; dedicated analysis queues/processes, deterministic profile-specific findings and domain-specific parsers remain open. Binary payloads are skipped unless their bytes are valid UTF-8.
+- IOC extraction and source semantics are now persisted with per-file/per-commit provenance, but validation/reputation enrichment, relationships, freshness decay, line-level evidence and stronger URL/domain canonicalization remain open. Confidence values are conservative source-role defaults, not measured threat probabilities.
+- Upstream/fork comparison currently classifies path-level content equality/divergence only; semantic code analysis, merge-base-aware patch attribution and line-level diffs remain open.
 - CrowdSec Hub full-catalogue sync/dependency validation and per-node installed asset inventory are not complete.
 - CrowdSec LAPI read/control, exact decision preview and multi-admin approvals are not complete in source.
 - Telegram inline navigation, production-grade RBAC, callback token store/replay defense, notifications and broad operational controls are not complete.
@@ -95,3 +98,16 @@ Implemented:
 - Historical baseline selection uses the stored head only when it is still reachable and historical ingestion already exists. Legacy full-history backfill starts empty; after a force-push, the baseline is reconstructed from the newest previously ingested ancestor still reachable on the new branch.
 - Configured upstream/fork relations are compared after durable sync. Comparisons are pinned to both commit SHAs and classify each selected path as identical, modified, fork-only or upstream-only. Rows are immutable and idempotent.
 - This comparison is deliberately not a semantic or security verdict. Both traffic-guard repositories retain independent repository IDs, commits and file provenance.
+
+
+## Iteration 0.1.4-dev — initial provenance-aware analysis pipeline
+
+Implemented:
+- Repository manifest loading now retains and validates each entry's `semantics` and `outputs` fields; previously these policy fields were parsed but silently discarded.
+- Added `indicator_observations`, an immutable per-file/per-commit record that captures source semantics, analyzer/policy version, classification, direction, confidence, raw-content SHA-256 and observation time. Existing aggregate `indicators` and `provenance` records remain available.
+- Added migration 7 and a separate `analysis_run_keys` identity table for repository/commit/profile/analyzer-version; this preserves old analysis-run rows and avoids destructive deduplication. The effective analyzer version includes a digest of source semantics, so a policy change triggers a new run.
+- Added `internal/analysis` to process all successfully ingested commits not yet analyzed by the active profile/version. Analysis writes each commit's indicators, provenance and run completion in one SQLite transaction, making retries idempotent.
+- The GitHub worker invokes the initial analyzer after repository synchronization. This is intentionally an initial inline stage; separate analysis workers/queues remain future work.
+- Source-role policy keeps Russian subnet data as geographic reference, AntiScanner as candidate-only, Spamhaus as outbound destination intelligence, and BitTorrent/DHT data as network-behavior reference. No source semantics automatically marks an indicator malicious or triggers a ban.
+
+Verification limits: standard-library analysis/extractor/job/GitHub-client tests pass. SQLite migration and analyzer SQL were smoke-tested against Python SQLite 3.46.1. Full Go tests, config package tests and worker/Asynq integration remain blocked by missing external Go module checksums and unavailable module download in this environment.

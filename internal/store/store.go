@@ -130,6 +130,44 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,?)`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	// Version 7 records source-specific classification and immutable analyzer
+	// observations without conflating geographic/reference data with threats.
+	if _, err = s.DB.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS indicator_observations (
+ id INTEGER PRIMARY KEY,
+ indicator_id INTEGER NOT NULL REFERENCES indicators(id),
+ repository_id INTEGER NOT NULL REFERENCES repositories(id),
+ file_path TEXT NOT NULL,
+ commit_sha TEXT NOT NULL,
+ source_semantics TEXT NOT NULL DEFAULT '',
+ analyzer_version TEXT NOT NULL DEFAULT '',
+ classification TEXT NOT NULL DEFAULT 'unclassified_reference',
+ direction TEXT NOT NULL DEFAULT 'unknown',
+ confidence REAL NOT NULL DEFAULT 0.5,
+ content_sha256 TEXT NOT NULL DEFAULT '',
+ observed_at TEXT NOT NULL,
+ UNIQUE(indicator_id,repository_id,file_path,commit_sha,source_semantics,analyzer_version)
+);
+CREATE INDEX IF NOT EXISTS idx_indicator_observations_repo_commit ON indicator_observations(repository_id,commit_sha);
+CREATE INDEX IF NOT EXISTS idx_indicator_observations_classification ON indicator_observations(classification,direction);
+CREATE TABLE IF NOT EXISTS analysis_run_keys (
+ repository_id INTEGER NOT NULL REFERENCES repositories(id),
+ commit_sha TEXT NOT NULL,
+ profile TEXT NOT NULL,
+ analyzer_version TEXT NOT NULL,
+ run_id TEXT NOT NULL REFERENCES analysis_runs(id),
+ PRIMARY KEY(repository_id,commit_sha,profile,analyzer_version),
+ UNIQUE(run_id)
+);
+INSERT OR IGNORE INTO analysis_run_keys(repository_id,commit_sha,profile,analyzer_version,run_id)
+ SELECT repository_id,commit_sha,profile,analyzer_version,id FROM analysis_runs ORDER BY started_at,id;
+`); err != nil {
+		return fmt.Errorf("migration 7: %w", err)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,?)`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

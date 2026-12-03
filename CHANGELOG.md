@@ -44,3 +44,12 @@ Verification note: focused standard-library Go packages pass. The complete depen
 - Added tests for recursive-tree fallback, shared subtree objects, historical baseline selection and deterministic fork comparison.
 
 Verification note: focused standard-library Go packages pass. The complete dependency-backed suite remains blocked because the environment cannot resolve `proxy.golang.org`; Docker integration tests are unavailable in this environment.
+
+
+## 0.1.4-dev
+
+- Manifest loader now retains and validates `semantics` and `outputs` instead of silently discarding them.
+- Added migration 7 and immutable `indicator_observations` with per-file/per-commit provenance, source semantics, analyzer/policy version, classification, direction, confidence and content SHA-256.
+- Added idempotent initial analysis runner over all ingested commits, keyed by repository/commit/profile/analyzer version.
+- Integrated the initial analysis runner after GitHub repository sync.
+- Preserved source distinctions: geographic ranges, AntiScanner candidates, Spamhaus outbound destinations and BitTorrent/DHT network-behavior references are not auto-classified as malicious and cannot trigger enforcement.

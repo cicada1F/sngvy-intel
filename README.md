@@ -1,6 +1,6 @@
 # sngvy-intel
 
-**Version: 0.1.3-dev**
+**Version: 0.1.4-dev**
 
 **Status:** development prototype; not production-ready
 
@@ -8,7 +8,7 @@ Repository intelligence platform for the 13 agreed GitHub repositories, IOC extr
 
 ## Important status notice
 
-This archive is an early prototype. The detailed design contracts are in `docs/specs/`; they describe the target system, not a claim that every feature is already implemented. Known implementation gaps are listed in `docs/ROADMAP.md`. The API, CLI and Telegram sync command now persist work through a SQLite transactional outbox; a separate `dispatcher` process delivers it to Asynq using the durable job ID. The dispatcher retries delivery and atomically dead-letters outbox rows after 12 failed attempts; the worker records retry_wait and final dead_letter states. This is not yet a fully fault-verified delivery guarantee. Workers now acquire SQLite execution leases, renew them during long-running GitHub sync, suppress duplicate active deliveries and reject completion/failure writes from stale lease owners. The snapshot still lacks fully separated stage-specific workers, complete CrowdSec Hub catalogue support, production-grade Telegram RBAC/callback protection and DLQ operator replay, Maltrail/RemnaAdmin connectors and complete acceptance/fault-injection coverage.
+This archive is an early prototype. The detailed design contracts are in `docs/specs/`; they describe the target system, not a claim that every feature is already implemented. Known implementation gaps are listed in `docs/ROADMAP.md`. The API, CLI and Telegram sync command now persist work through a SQLite transactional outbox; a separate `dispatcher` process delivers it to Asynq using the durable job ID. The dispatcher retries delivery and atomically dead-letters outbox rows after 12 failed attempts; the worker records retry_wait and final dead_letter states. This is not yet a fully fault-verified delivery guarantee. Workers now acquire SQLite execution leases, renew them during long-running GitHub sync, suppress duplicate active deliveries and reject completion/failure writes from stale lease owners. The initial analysis runner now consumes every ingested commit and writes source-aware indicator observations and provenance, but it is still a generic text analyzer running inline after GitHub sync. The snapshot still lacks fully separated stage-specific workers, complete CrowdSec Hub catalogue support, production-grade Telegram RBAC/callback protection and DLQ operator replay, Maltrail/RemnaAdmin connectors and complete acceptance/fault-injection coverage.
 
 ## Fixed project decisions
 
@@ -71,3 +71,8 @@ The GitHub sync pipeline now stores per-commit path observations in `file_observ
 ## 0.1.3-dev changes
 
 Large repositories whose recursive Git Trees response is truncated are now traversed through non-recursive subtree requests with depth and entry safety limits. The syncer also avoids using a latest-head snapshot as the baseline during legacy full-history backfills. Configured upstream/fork pairs are compared by pinned commit and path, with immutable classifications stored in `repository_comparisons`; these classifications describe code divergence only and are not security verdicts.
+
+
+### Initial analysis pipeline — 0.1.4-dev
+
+After a successful GitHub sync, the worker analyzes all commits with completed file ingestion that do not yet have a successful run for the current profile/analyzer version. Text files are scanned for typed indicators; binary files are skipped unless their decoded bytes are valid UTF-8. Aggregate indicators are deduplicated by kind/value/direction, while `indicator_observations` and `provenance` retain repository, path, commit, source semantics, analyzer/policy version and content SHA-256. A digest of the manifest source semantics participates in the effective analyzer version so policy changes trigger re-analysis. Manifest semantics are authoritative: Russian subnet data remains geographic reference data, AntiScanner remains candidate-only, Spamhaus remains outbound destination intelligence, and BitTorrent/DHT references are not auto-classified as malicious. No automatic enforcement is performed.

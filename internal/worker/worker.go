@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"git.cherryon.art/cherrygit/sngvy-intel/internal/analysis"
 	"git.cherryon.art/cherrygit/sngvy-intel/internal/config"
 	gh "git.cherryon.art/cherrygit/sngvy-intel/internal/github"
 	"git.cherryon.art/cherrygit/sngvy-intel/internal/githubsync"
@@ -130,6 +131,12 @@ func (h *Handler) SyncRepository(ctx context.Context, p queue.GitHubSyncPayload)
 	})
 	if err != nil {
 		return fmt.Errorf("sync %s/%s: %w", p.Owner, p.Repo, err)
+	}
+	// Initial analysis is deliberately attached to the durable repository task.
+	// The analysis package is independently callable and can move to a dedicated
+	// queue once the stage-specific worker topology is introduced.
+	if _, err := analysis.AnalyzePending(ctx, h.Store.DB, manifest.Owner, manifest.Name, profile, manifest.Semantics); err != nil {
+		return fmt.Errorf("analyze %s/%s: %w", p.Owner, p.Repo, err)
 	}
 	return nil
 }

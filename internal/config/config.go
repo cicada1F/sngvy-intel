@@ -70,13 +70,15 @@ type Config struct {
 	} `yaml:"logging"`
 }
 type Repo struct {
-	Owner    string   `yaml:"owner"`
-	Name     string   `yaml:"name"`
-	Branch   string   `yaml:"branch"`
-	Profile  string   `yaml:"profile"`
-	Upstream string   `yaml:"upstream"`
-	Include  []string `yaml:"include"`
-	Exclude  []string `yaml:"exclude"`
+	Owner     string   `yaml:"owner"`
+	Name      string   `yaml:"name"`
+	Branch    string   `yaml:"branch"`
+	Profile   string   `yaml:"profile"`
+	Upstream  string   `yaml:"upstream"`
+	Include   []string `yaml:"include"`
+	Exclude   []string `yaml:"exclude"`
+	Semantics string   `yaml:"semantics"`
+	Outputs   []string `yaml:"outputs"`
 }
 
 func Load(path string) (Config, error) {
@@ -126,9 +128,8 @@ func (c Config) Validate() error {
 }
 func Env(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 
-// LoadRepositoryManifest loads the authoritative per-repository ingestion policy.
-// Unknown descriptive fields (semantics, outputs) are intentionally ignored here;
-// analyzers consume those policy extensions separately.
+// LoadRepositoryManifest loads the authoritative per-repository ingestion and
+// analysis policy, including source semantics and declared output artifacts.
 func LoadRepositoryManifest(path string) ([]Repo, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -149,8 +150,8 @@ func LoadRepositoryManifest(path string) ([]Repo, error) {
 	}
 	seen := map[string]bool{}
 	for i, r := range manifest.Repos {
-		if r.Owner == "" || r.Name == "" || r.Branch == "" || r.Profile == "" {
-			return nil, fmt.Errorf("repository manifest entry %d requires owner, name, branch and profile", i)
+		if r.Owner == "" || r.Name == "" || r.Branch == "" || r.Profile == "" || strings.TrimSpace(r.Semantics) == "" {
+			return nil, fmt.Errorf("repository manifest entry %d requires owner, name, branch, profile and semantics", i)
 		}
 		key := strings.ToLower(r.Owner + "/" + r.Name)
 		if seen[key] {

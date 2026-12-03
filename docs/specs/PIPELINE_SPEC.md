@@ -10,6 +10,8 @@
 6. Profile-specific analyzers over selected paths.
 7. Typed extraction, normalization and validation.
 8. Confidence/classification with source semantics and independent provenance.
+
+Initial implementation note (0.1.4-dev): a generic UTF-8 text analyzer processes every ingested commit after GitHub sync. It writes analysis-run identity, aggregate indicators, per-file provenance and immutable source-specific indicator observations in a single transaction. Repository semantics are retained from the manifest. This is not yet a full profile-specific analyzer suite and currently runs inline in the GitHub worker.
 9. Deduplication without provenance loss.
 10. Reports and staging artifact generation.
 11. Staging validation, diff and human review; no production installation.

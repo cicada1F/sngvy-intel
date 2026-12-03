@@ -1,52 +1,75 @@
-# sngvy-intel — TrafficGuard Go AST overlay
+# sngvy-intel 0.1.8-dev — TrafficGuard AST integration kit
 
-**Status:** development overlay for the missing `0.1.7-dev` source tree. This is not a full `sngvy-intel` release and is not wired into the application's SQLite schema, workers, API, or CrowdSec staging pipeline.
+This kit integrates the existing Go AST parser into the main `sngvy-intel`
+application. It is an integration candidate, not a production release.
 
-## What is included
+## Changes included
 
-`internal/trafficguardast` is a dependency-free Go package that parses one Go source file and returns deterministic structural observations:
+- Restores the root Go module path and dependencies from the preserved nested
+  application snapshot (`sngvy-intel/go.mod`) and sets the Go directive to 1.27.4.
+- Keeps the existing lexical TrafficGuard analyzer.
+- Adds an AST stage that reads only immutable Git blob SHAs pinned in
+  `repository_comparisons`; it parses `.go` files only and never refetches branch
+  heads.
+- Adds SQLite migration 10 with append-only AST file, fact, and delta tables.
+- Wires AST comparison into the existing analysis worker.
+- Persists parser diagnostics and parse-completeness flags. Missing referenced
+  blobs are errors, not silently treated as empty source files.
+- Adds unit/integration tests and a GitHub Actions workflow for formatting,
+  tests, and `go vet`.
+- Preserves the nested `sngvy-intel/` snapshot; the script does not delete or
+  rewrite it.
 
-- package/import metadata and a SHA-256 of the exact source bytes;
-- function and method symbols, including receiver and source line range;
-- call-site records with caller, callee, line/column and normalized source expression;
-- a lexical call graph (call expression edges, not proven runtime reachability);
-- candidate evidence for `iptables`, `ip6tables`, `ipset`, `systemctl`, selected `exec.Command`/`exec.CommandContext` patterns, destructive firewall tokens and selected HTTP request calls;
-- parser diagnostics, including when Go can return a partial syntax tree;
-- deterministic path-local `Compare` output for symbols and classified call sites.
+## Apply
 
-## Test
+1. Clone the current `cicada1F/sngvy-intel` repository and check out the intended
+   branch. Do not apply this to an unrelated checkout.
+2. Extract this kit next to the repository.
+3. Run from the repository root:
 
-Requires Go 1.23 or newer. No third-party modules are used.
+   ```bash
+   bash /path/to/sngvy-intel-0.1.8-ast-integration-kit/apply-integration.sh
+   ```
+
+The script verifies the expected module and source anchors before making
+changes. It creates timestamped backups under `/tmp`, updates only the
+application root, and leaves the nested snapshot intact.
+
+## Verify after applying
+
+Use Go 1.27.4, the project's documented target:
 
 ```bash
-GOTOOLCHAIN=local GOPROXY=off go test ./...
-GOTOOLCHAIN=local GOPROXY=off go vet ./...
+go version
+go mod download
+gofmt -w $(find cmd internal -type f -name '*.go')
+go test ./...
+go vet ./...
+docker compose config --quiet
+docker compose build
 ```
 
-## API sketch
+`docker compose build` only builds images; do not start or deploy the stack to
+production as part of this verification. CrowdSec output remains local staging;
+there are no automatic bans, firewall changes, or Remnawave account actions.
 
-```go
-result := trafficguardast.Analyze("internal/firewall/apply.go", sourceBytes)
+## Validation performed while preparing this kit
 
-// Analyze the matching path in both pinned snapshots, then compare those facts.
-deltas := trafficguardast.Compare(upstreamResult, forkResult)
-```
+- Standalone AST package tests passed with Go 1.23.2.
+- The new analysis and store packages passed local compile/vet checks using a
+  temporary `Store` stub because the complete application tree and external Go
+  modules were not available in this runtime. The new SQLite-backed integration
+  tests were compiled but not executed here.
+- Migration 10's three table definitions were executed against SQLite via
+  Python's SQLite engine and validated.
+- The apply script was exercised against a mock repository with the expected
+  source anchors; it completed and updated the module, migration, worker,
+  README, VERSION, and payload files.
+- Full application `go test ./...`, `go vet ./...`, Docker build, and GitHub CI
+  have **not** been run. This runtime has Go 1.23.2, no cached project
+  dependencies, and no outbound DNS/network access.
 
-`Compare` is path-local. The caller must pair files using the repository comparison records and preserve upstream/fork repository IDs, pinned commit SHAs, source path, blob hashes and analyzer version in durable storage. Do not compare files with different paths unless the caller deliberately models a rename.
-
-## Integration plan for the main application
-
-1. Restore the exact `sngvy-intel-0.1.7-dev` source tree.
-2. Copy `internal/trafficguardast` into the main module (or move the package under `internal/analysis`).
-3. Add append-only migration tables for AST symbols, call sites and parse diagnostics. Use uniqueness keys that include upstream/fork repo IDs, both pinned commit SHAs, path, source content SHA-256, analyzer version, fact kind and stable fact identity.
-4. Read immutable Git blob snapshots already referenced by `repository_comparisons`; never refetch mutable branch heads during analysis.
-5. Parse only `.go` implementation files. Persist parse diagnostics and continue other files; do not mark a partial parse as a complete clean result.
-6. Compare matching path snapshots and retain `shared`, `added_in_fork`, and `missing_in_fork` facts. Preserve both source histories independently.
-7. Add worker idempotency around the pinned comparison pair and analyzer version; keep the analysis queue separate from GitHub synchronization.
-8. Add integration tests against the real `repository_comparisons` schema and migrations before calling this integrated.
-
-## Important limits
-
-This is **AST-level static evidence**, not a semantic or security analyzer. It does not resolve Go types, aliases, interfaces, reflection, generated code, build tags, platform-specific compilation, interprocedural data flow, command wrappers comprehensively, or runtime reachability. Some classifications intentionally use string-literal heuristics and can produce false positives or miss indirect behavior. `http.Client.Do(req)` is not sufficient by itself to prove that a request downloads a network list. A call graph edge only proves that a call expression appears syntactically inside a function body; it does not prove that the function is reachable or that the call executes.
-
-Never translate these facts directly into maliciousness, vulnerability, firewall policy, automatic bans, or production changes. Human review and additional analysis are required.
+GitHub denied branch creation with HTTP 403 (`Resource not accessible by
+integration`). No remote branch, commit, pull request, or `main` modification
+was made. This archive is the locally prepared change set, not a claim that the
+remote repository has already been updated.

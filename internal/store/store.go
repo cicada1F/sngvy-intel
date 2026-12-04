@@ -230,8 +230,12 @@ CREATE INDEX IF NOT EXISTS idx_tg_semantic_feature ON traffic_guard_semantic_del
 		return fmt.Errorf("migration 9: %w", err)
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,?)`, time.Now().UTC().Format(time.RFC3339Nano))
-	if err != nil { return err }
-	if err := s.migrateTrafficGuardAST(ctx); err != nil { return fmt.Errorf("migration 10: %w", err) }
+	if err != nil {
+		return err
+	}
+	if err := s.migrateTrafficGuardAST(ctx); err != nil {
+		return fmt.Errorf("migration 10: %w", err)
+	}
 	return nil
 }
 func (s *Store) Audit(ctx context.Context, actor, action, target, details, result string) error {

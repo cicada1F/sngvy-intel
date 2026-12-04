@@ -9,3 +9,5 @@ data
 logs
 output
 backups
+
+.history

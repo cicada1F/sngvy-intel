@@ -1,0 +1,96 @@
+name: sngvy-intel
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["sh", "-c", "exec redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [backend]
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+          cpus: "1.00"
+  api:
+    build: .
+    command: ["api"]
+    env_file: [.env]
+    volumes:
+      - app-data:/app/data
+      - app-output:/app/output
+      - ./config:/app/config:ro
+    ports: ["127.0.0.1:8097:8097"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/sngvy-intel", "healthcheck", "--url", "http://127.0.0.1:8097/healthz"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    networks: [backend]
+  worker:
+    build: .
+    command: ["worker"]
+    env_file: [.env]
+    volumes:
+      - app-data:/app/data
+      - app-output:/app/output
+      - ./config:/app/config:ro
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [backend]
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.50"
+  dispatcher:
+    build: .
+    command: ["dispatcher"]
+    env_file: [.env]
+    volumes:
+      - app-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [backend]
+  scheduler:
+    build: .
+    command: ["scheduler"]
+    env_file: [.env]
+    volumes:
+      - app-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [backend]
+  telegram:
+    build: .
+    command: ["telegram"]
+    env_file: [.env]
+    volumes:
+      - app-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [backend]
+    profiles: [telegram]
+networks:
+  backend:
+    driver: bridge
+volumes:
+  redis-data:
+  app-data:
+  app-output:

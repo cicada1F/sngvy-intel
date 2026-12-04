@@ -2,8 +2,11 @@ package githubsync
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"strings"
 
 	gh "git.cherryon.art/cherrygit/sngvy-intel/internal/github"
 )
@@ -103,6 +106,17 @@ func (s *Syncer) buildHistoricalSnapshots(ctx context.Context, r Repository, com
 				if err != nil {
 					return nil, err
 				}
+				body, decodeErr := decodeGitContent(b.content, b.encoding)
+				if decodeErr != nil {
+					return nil, fmt.Errorf("decode cached historical blob %s: %w", entry.Path, decodeErr)
+				}
+				if err := verifyGitBlob(entry.SHA, body); err != nil {
+					return nil, fmt.Errorf("verify cached historical blob %s: %w", entry.Path, err)
+				}
+				digest := sha256.Sum256(body)
+				if int64(len(body)) != b.size || !strings.EqualFold(hex.EncodeToString(digest[:]), b.digest) {
+					return nil, fmt.Errorf("cached historical blob %s failed size/SHA-256 integrity check", entry.Path)
+				}
 				blobCache[entry.SHA] = b
 				snap.blobs[entry.SHA] = b
 				continue
@@ -114,6 +128,15 @@ func (s *Syncer) buildHistoricalSnapshots(ctx context.Context, r Repository, com
 			body, decodeErr := decodeGitContent(blob.Content, blob.Encoding)
 			if decodeErr != nil {
 				return nil, fmt.Errorf("decode historical blob %s: %w", entry.Path, decodeErr)
+			}
+			if err := verifyGitBlob(entry.SHA, body); err != nil {
+				return nil, fmt.Errorf("verify historical blob %s: %w", entry.Path, err)
+			}
+			if entry.Size >= 0 && int64(len(body)) != entry.Size {
+				return nil, fmt.Errorf("verify historical blob %s: blob size %d does not match Git tree size %d", entry.Path, len(body), entry.Size)
+			}
+			if blob.SHA != "" && !strings.EqualFold(blob.SHA, entry.SHA) {
+				return nil, fmt.Errorf("verify historical blob %s: GitHub returned SHA %s, expected %s", entry.Path, blob.SHA, entry.SHA)
 			}
 			content, encoding, digest := encodeStoredContent(body)
 			b := storedBlob{content: content, encoding: encoding, digest: digest, size: int64(len(body))}

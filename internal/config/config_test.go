@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestManifestHasThirteenDistinctRepositories(t *testing.T) {
 	c, err := Load("../../config/config.yaml")
@@ -35,5 +38,34 @@ func TestRepositoryManifestRetainsSourceSemanticsAndOutputs(t *testing.T) {
 	}
 	if got := byName["sngvy/RussianSubnetsHandbook"].Outputs; len(got) != 2 || got[0] != "network-ranges-ipv4" || got[1] != "network-ranges-ipv6" {
 		t.Fatalf("RussianSubnets outputs lost: %#v", got)
+	}
+}
+
+func TestRepositoryManifestRejectsUnknownFields(t *testing.T) {
+	path := t.TempDir() + "/manifest.yaml"
+	body := "version: 1\nrepositories:\n  - owner: example\n    name: repo\n    branch: main\n    profile: test\n    semantics: reference\n    unknowable: true\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRepositoryManifest(path); err == nil {
+		t.Fatal("expected unknown manifest field to be rejected")
+	}
+}
+
+func TestRepositoryManifestRejectsInvalidGlobAndTrailingDocument(t *testing.T) {
+	path := t.TempDir() + "/manifest.yaml"
+	invalidGlob := "version: 1\nrepositories:\n  - owner: example\n    name: repo\n    branch: main\n    profile: test\n    semantics: reference\n    include: ['[']\n"
+	if err := os.WriteFile(path, []byte(invalidGlob), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRepositoryManifest(path); err == nil {
+		t.Fatal("expected invalid glob to be rejected")
+	}
+	trailing := "version: 1\nrepositories:\n  - owner: example\n    name: repo\n    branch: main\n    profile: test\n    semantics: reference\n---\nextra: true\n"
+	if err := os.WriteFile(path, []byte(trailing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRepositoryManifest(path); err == nil {
+		t.Fatal("expected trailing YAML document to be rejected")
 	}
 }

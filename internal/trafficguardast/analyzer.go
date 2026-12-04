@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const AnalyzerVersion = "trafficguard-go-ast-v1"
+const AnalyzerVersion = "trafficguard-go-ast-v2"
 
 type Symbol struct {
 	Name       string `json:"name"`
@@ -99,41 +99,41 @@ func Analyze(path string, src []byte) Result {
 		result.Symbols = append(result.Symbols, Symbol{Name: name, Receiver: receiver, Kind: kind, Line: pos.Line, EndLine: end.Line, ContentSHA: result.ContentSHA})
 	}
 
-	var currentCaller string
-	var visit func(ast.Node) bool
-	visit = func(node ast.Node) bool {
-		if node == nil {
-			return false
-		}
-		if fn, ok := node.(*ast.FuncDecl); ok {
-			if fn.Body == nil {
+	// Walk each function body separately so calls inside closures are attributed
+	// to a stable closure identity instead of being incorrectly assigned to the
+	// enclosing function. This remains a lexical call graph, not reachability.
+	var inspectBody func(ast.Node, string)
+	inspectBody = func(root ast.Node, caller string) {
+		ast.Inspect(root, func(child ast.Node) bool {
+			if child == nil {
+				return true
+			}
+			if literal, ok := child.(*ast.FuncLit); ok {
+				line := fset.Position(literal.Pos()).Line
+				inspectBody(literal.Body, caller+"$closure@"+strconv.Itoa(line))
 				return false
 			}
-			previous := currentCaller
-			currentCaller = funcs[fn]
-			ast.Inspect(fn.Body, func(child ast.Node) bool {
-				if child == nil {
-					return true
-				}
-				call, ok := child.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				pos := fset.Position(call.Pos())
-				callee := renderExpr(fset, call.Fun)
-				expression := renderExpr(fset, call)
-				result.CallGraph = append(result.CallGraph, CallEdge{Caller: currentCaller, Callee: callee, Line: pos.Line})
-				for _, finding := range classifyCall(callee, call, fset) {
-					result.Calls = append(result.Calls, CallSite{Caller: currentCaller, Callee: callee, Kind: finding.kind, Line: pos.Line, Column: pos.Column, Expression: expression, Evidence: finding.evidence, ContentSHA: result.ContentSHA})
-				}
+			call, ok := child.(*ast.CallExpr)
+			if !ok {
 				return true
-			})
-			currentCaller = previous
-			return false
-		}
-		return true
+			}
+			pos := fset.Position(call.Pos())
+			callee := renderExpr(fset, call.Fun)
+			expression := renderExpr(fset, call)
+			result.CallGraph = append(result.CallGraph, CallEdge{Caller: caller, Callee: callee, Line: pos.Line})
+			for _, finding := range classifyCall(callee, call, fset) {
+				result.Calls = append(result.Calls, CallSite{Caller: caller, Callee: callee, Kind: finding.kind, Line: pos.Line, Column: pos.Column, Expression: expression, Evidence: finding.evidence, ContentSHA: result.ContentSHA})
+			}
+			return true
+		})
 	}
-	ast.Inspect(file, visit)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		inspectBody(fn.Body, funcs[fn])
+	}
 
 	if err != nil {
 		result.Diagnostics = append(result.Diagnostics, diagnosticFromError(fset, err))
@@ -205,10 +205,8 @@ type classification struct {
 
 func classifyCall(callee string, call *ast.CallExpr, fset *token.FileSet) []classification {
 	lower := strings.ToLower(callee)
-	args := make([]string, 0, len(call.Args))
 	literals := make([]string, 0, len(call.Args))
 	for _, arg := range call.Args {
-		args = append(args, renderExpr(fset, arg))
 		if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 			if value, err := strconv.Unquote(lit.Value); err == nil {
 				literals = append(literals, strings.ToLower(value))
@@ -219,22 +217,46 @@ func classifyCall(callee string, call *ast.CallExpr, fset *token.FileSet) []clas
 			literals = append(literals, "")
 		}
 	}
-	joined := strings.ToLower(strings.Join(args, " "))
 	var out []classification
 	add := func(kind, evidence string) {
 		out = append(out, classification{kind: kind, evidence: []string{evidence}})
 	}
 
-	// Recognize both direct exec.Command calls and thin wrappers whose first
-	// string argument names the executable. This is lexical argument evidence,
-	// not proof that the wrapper actually executes the command.
+	// Recognize direct executable arguments and shell commands passed to
+	// exec.Command/CommandContext. Do not use substring matching: names such as
+	// "iptables-backup" or prose mentioning iptables are not executions.
 	command := ""
 	isExec := strings.HasSuffix(lower, "exec.command") || strings.HasSuffix(lower, "exec.commandcontext")
+	commandOffset := 0
+	if strings.HasSuffix(lower, "exec.commandcontext") {
+		commandOffset = 1 // exec.CommandContext(ctx, name, args...)
+	}
+	firstExecutable := ""
+	if len(literals) > commandOffset {
+		firstExecutable = executableBase(literals[commandOffset])
+	}
 	for _, tool := range []string{"iptables", "ip6tables", "ipset", "systemctl"} {
-		for _, literal := range literals {
-			if literal == tool || (isExec && strings.Contains(literal, tool)) {
-				command = tool
-				break
+		if firstExecutable == tool {
+			command = tool
+			break
+		}
+		if !isExec || len(literals) <= commandOffset+1 {
+			continue
+		}
+		switch firstExecutable {
+		case "sh", "bash", "dash", "zsh", "ksh":
+			for index := commandOffset + 2; index < len(literals); index++ {
+				if containsCommandToken(literals[index], tool) {
+					command = tool
+					break
+				}
+			}
+		case "env", "sudo":
+			for index := commandOffset + 1; index < len(literals); index++ {
+				if executableBase(literals[index]) == tool {
+					command = tool
+					break
+				}
 			}
 		}
 		if command != "" {
@@ -242,18 +264,9 @@ func classifyCall(callee string, call *ast.CallExpr, fset *token.FileSet) []clas
 		}
 	}
 	if command != "" {
-		evidence := "call arguments contain executable token " + command
-		if isExec && len(literals) > 0 && literals[0] != command {
-			evidence = "exec.Command arguments contain a command or shell string referencing " + command
-		}
-		add("command-execution:"+command, evidence)
-		if command == "iptables" || command == "ip6tables" || command == "ipset" {
-			for _, arg := range literals {
-				if arg == "-f" || arg == "-x" || arg == "-z" || arg == "flush" || arg == "destroy" || arg == "delete" || strings.Contains(arg, "iptables -f") || strings.Contains(arg, "ip6tables -f") || strings.Contains(arg, "ipset destroy") || strings.Contains(arg, "ipset flush") {
-					add("firewall-destructive-operation", "command arguments contain a destructive firewall operation token")
-					break
-				}
-			}
+		add("command-execution:"+command, "call arguments identify executable token "+command)
+		if destructiveCommand(command, literals) {
+			add("firewall-destructive-operation", "command arguments contain an operation that removes or resets firewall state")
 		}
 	}
 	if strings.Contains(lower, "iptables") {
@@ -271,12 +284,54 @@ func classifyCall(callee string, call *ast.CallExpr, fset *token.FileSet) []clas
 	if (strings.HasSuffix(lower, "http.get") || strings.HasSuffix(lower, "http.post") || strings.HasSuffix(lower, "client.do")) && hasStringLiteral(call) {
 		add("network-list-download", "HTTP request call has a string-literal argument; URL semantics require review")
 	}
-	if strings.Contains(joined, "iptables") || strings.Contains(joined, "ip6tables") || strings.Contains(joined, "ipset") {
-		if hasAny(joined, `"-f"`, `"-x"`, `"-z"`, `"flush"`, `"destroy"`, `"delete"`) {
-			add("firewall-destructive-operation", "arguments contain a destructive firewall operation token")
+	return dedupeClassifications(out)
+}
+
+func executableBase(value string) string {
+	value = strings.Trim(strings.TrimSpace(value), "\"'")
+	if slash := strings.LastIndexAny(value, "/\\"); slash >= 0 {
+		value = value[slash+1:]
+	}
+	return strings.ToLower(value)
+}
+
+func containsCommandToken(value, tool string) bool {
+	for offset := 0; ; {
+		index := strings.Index(value[offset:], tool)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(tool)
+		leftOK := start == 0 || strings.ContainsRune(" \t\r\n;&|()", rune(value[start-1])) || value[start-1] == '/' || value[start-1] == '\\'
+		rightOK := end == len(value) || strings.ContainsRune(" \t\r\n;&|()", rune(value[end]))
+		if leftOK && rightOK {
+			return true
+		}
+		offset = end
+		if offset >= len(value) {
+			return false
 		}
 	}
-	return dedupeClassifications(out)
+}
+
+func destructiveCommand(tool string, literals []string) bool {
+	for _, value := range literals {
+		value = strings.ToLower(strings.TrimSpace(value))
+		for _, token := range strings.Fields(value) {
+			switch tool {
+			case "iptables", "ip6tables":
+				if token == "-f" || token == "--flush" || token == "-x" || token == "--delete-chain" || token == "-d" || token == "--delete" {
+					return true
+				}
+			case "ipset":
+				if token == "destroy" || token == "flush" || token == "delete" || token == "-x" || token == "-f" || token == "-d" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func hasStringLiteral(call *ast.CallExpr) bool {

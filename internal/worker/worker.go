@@ -198,6 +198,9 @@ func (h *Handler) RunAnalysis(ctx context.Context, p queue.AnalysisPayload) erro
 		if _, err := analysis.AnalyzeTrafficGuardComparison(ctx, h.Store.DB); err != nil {
 			return fmt.Errorf("analyze traffic-guard upstream/fork differences: %w", err)
 		}
+		if _, err := analysis.AnalyzeTrafficGuardASTComparison(ctx, h.Store.DB); err != nil {
+			return fmt.Errorf("analyze traffic-guard Go AST differences: %w", err)
+		}
 	}
 	return nil
 }

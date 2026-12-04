@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	pathpkg "path"
 	"strings"
 	"time"
 
@@ -92,6 +94,12 @@ func Load(path string) (Config, error) {
 	if err = d.Decode(&c); err != nil {
 		return c, fmt.Errorf("decode config: %w", err)
 	}
+	var trailing any
+	if err = d.Decode(&trailing); err == nil {
+		return c, errors.New("config must contain exactly one YAML document")
+	} else if !errors.Is(err, io.EOF) {
+		return c, fmt.Errorf("decode trailing config document: %w", err)
+	}
 	if err = c.Validate(); err != nil {
 		return c, err
 	}
@@ -139,8 +147,16 @@ func LoadRepositoryManifest(path string) ([]Repo, error) {
 		Version int    `yaml:"version"`
 		Repos   []Repo `yaml:"repositories"`
 	}
-	if err := yaml.Unmarshal(b, &manifest); err != nil {
+	decoder := yaml.NewDecoder(strings.NewReader(string(b)))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("decode repository manifest: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err == nil {
+		return nil, errors.New("repository manifest must contain exactly one YAML document")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("decode trailing repository manifest document: %w", err)
 	}
 	if manifest.Version != 1 {
 		return nil, fmt.Errorf("unsupported repository manifest version %d", manifest.Version)
@@ -158,10 +174,29 @@ func LoadRepositoryManifest(path string) ([]Repo, error) {
 			return nil, fmt.Errorf("duplicate repository manifest entry %s", key)
 		}
 		seen[key] = true
+		if strings.ContainsAny(r.Owner+r.Name+r.Branch+r.Profile, "\r\n\t ") {
+			return nil, fmt.Errorf("repository manifest entry %s contains whitespace in an identifier", key)
+		}
+		if r.Upstream != "" {
+			parts := strings.Split(r.Upstream, "/")
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsAny(r.Upstream, "\r\n\t ") {
+				return nil, fmt.Errorf("invalid upstream repository %q in %s; expected owner/name", r.Upstream, key)
+			}
+		}
 		for _, pattern := range append(append([]string{}, r.Include...), r.Exclude...) {
 			if strings.TrimSpace(pattern) == "" {
 				return nil, fmt.Errorf("empty glob in %s", key)
 			}
+			if _, err := pathpkg.Match(pattern, "sample/path"); err != nil {
+				return nil, fmt.Errorf("invalid glob %q in %s: %w", pattern, key, err)
+			}
+		}
+		outputSeen := map[string]bool{}
+		for _, output := range r.Outputs {
+			if strings.TrimSpace(output) == "" || outputSeen[output] {
+				return nil, fmt.Errorf("empty or duplicate output %q in %s", output, key)
+			}
+			outputSeen[output] = true
 		}
 	}
 	return manifest.Repos, nil

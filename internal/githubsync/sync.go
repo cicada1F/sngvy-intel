@@ -2,6 +2,7 @@ package githubsync
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -72,6 +73,24 @@ func decodeGitContent(encoded, encoding string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unsupported GitHub content encoding %q", encoding)
 	}
+}
+
+func gitBlobSHA(body []byte) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(body))
+	_, _ = h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func verifyGitBlob(expected string, body []byte) error {
+	if expected == "" {
+		return fmt.Errorf("Git tree entry has an empty blob SHA")
+	}
+	actual := gitBlobSHA(body)
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("Git blob integrity check failed: expected %s, got %s", expected, actual)
+	}
+	return nil
 }
 
 func encodeStoredContent(body []byte) (string, string, string) {
@@ -179,6 +198,55 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 	if err != nil {
 		return out, err
 	}
+	// Download and verify all changed current-head blobs before opening the
+	// write transaction. Network latency must never hold SQLite's write lock.
+	type downloadedFile struct {
+		content, encoding, digest string
+		size                      int
+	}
+	downloaded := make(map[string]downloadedFile)
+	for _, entry := range tree.Tree {
+		if entry.Type != "blob" || !selected(r, entry.Path) {
+			continue
+		}
+		var oldSHA, oldState string
+		lookupErr := s.DB.QueryRowContext(ctx, `SELECT sha,state FROM files WHERE repository_id=? AND path=? ORDER BY id DESC LIMIT 1`, existingRepoID, entry.Path).Scan(&oldSHA, &oldState)
+		if lookupErr != nil && lookupErr != sql.ErrNoRows {
+			return out, lookupErr
+		}
+		if lookupErr == nil && oldSHA == entry.SHA && oldState == "present" {
+			continue
+		}
+		var encoded, encoding, responseSHA string
+		if entry.Size > 512*1024 {
+			blob, blobErr := s.Source.Blob(ctx, r.Owner, r.Name, entry.SHA)
+			if blobErr != nil {
+				return out, fmt.Errorf("download Git blob %s (%s): %w", entry.Path, entry.SHA, blobErr)
+			}
+			encoded, encoding, responseSHA = blob.Content, blob.Encoding, blob.SHA
+		} else {
+			content, fileErr := s.Source.File(ctx, r.Owner, r.Name, entry.Path, head.SHA)
+			if fileErr != nil {
+				return out, fmt.Errorf("download %s: %w", entry.Path, fileErr)
+			}
+			encoded, encoding, responseSHA = content.Content, content.Encoding, content.SHA
+		}
+		body, decodeErr := decodeGitContent(encoded, encoding)
+		if decodeErr != nil {
+			return out, fmt.Errorf("decode %s: %w", entry.Path, decodeErr)
+		}
+		if err := verifyGitBlob(entry.SHA, body); err != nil {
+			return out, fmt.Errorf("verify %s: %w", entry.Path, err)
+		}
+		if entry.Size >= 0 && int64(len(body)) != entry.Size {
+			return out, fmt.Errorf("verify %s: blob size %d does not match Git tree size %d", entry.Path, len(body), entry.Size)
+		}
+		if responseSHA != "" && !strings.EqualFold(responseSHA, entry.SHA) {
+			return out, fmt.Errorf("verify %s: GitHub returned blob SHA %s, expected %s", entry.Path, responseSHA, entry.SHA)
+		}
+		stored, storedEncoding, contentSHA256 := encodeStoredContent(body)
+		downloaded[entry.Path] = downloadedFile{content: stored, encoding: storedEncoding, digest: contentSHA256, size: len(body)}
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -240,28 +308,11 @@ func (s *Syncer) Run(ctx context.Context, r Repository) (Result, error) {
 		if e != nil && e != sql.ErrNoRows {
 			return out, e
 		}
-		var encoded, encoding string
-		var body []byte
-		var decodeErr error
-		if entry.Size > 512*1024 {
-			blob, blobErr := s.Source.Blob(ctx, r.Owner, r.Name, entry.SHA)
-			if blobErr != nil {
-				return out, fmt.Errorf("download Git blob %s (%s): %w", entry.Path, entry.SHA, blobErr)
-			}
-			encoded, encoding = blob.Content, blob.Encoding
-		} else {
-			content, fileErr := s.Source.File(ctx, r.Owner, r.Name, entry.Path, head.SHA)
-			if fileErr != nil {
-				return out, fmt.Errorf("download %s: %w", entry.Path, fileErr)
-			}
-			encoded, encoding = content.Content, content.Encoding
+		file, ok := downloaded[entry.Path]
+		if !ok {
+			return out, fmt.Errorf("verified download for changed path %s is missing", entry.Path)
 		}
-		body, decodeErr = decodeGitContent(encoded, encoding)
-		if decodeErr != nil {
-			return out, fmt.Errorf("decode %s: %w", entry.Path, decodeErr)
-		}
-		stored, storedEncoding, contentSHA256 := encodeStoredContent(body)
-		if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO files(repository_id,path,sha,size,content,commit_sha,state,observed_at,content_encoding,content_sha256) VALUES(?,?,?,?,?,?, 'present',?,?,?)`, repoID, entry.Path, entry.SHA, len(body), stored, head.SHA, now, storedEncoding, contentSHA256); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO files(repository_id,path,sha,size,content,commit_sha,state,observed_at,content_encoding,content_sha256) VALUES(?,?,?,?,?,?, 'present',?,?,?)`, repoID, entry.Path, entry.SHA, file.size, file.content, head.SHA, now, file.encoding, file.digest); e != nil {
 			return out, e
 		}
 		out.Downloaded++

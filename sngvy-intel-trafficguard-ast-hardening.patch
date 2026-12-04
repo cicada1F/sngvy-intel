@@ -1,0 +1,267 @@
+diff --git a/internal/trafficguardast/analyzer.go b/internal/trafficguardast/analyzer.go
+--- a/internal/trafficguardast/analyzer.go
++++ b/internal/trafficguardast/analyzer.go
+@@ -1,54 +1,38 @@
+ func classifyCall(callee string, call *ast.CallExpr, fset *token.FileSet) []classification {
+ 	lower := strings.ToLower(callee)
+ 	args := make([]string, 0, len(call.Args))
+ 	literals := make([]string, 0, len(call.Args))
+ 	for _, arg := range call.Args {
+ 		args = append(args, renderExpr(fset, arg))
+ 		if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+ 			if value, err := strconv.Unquote(lit.Value); err == nil {
+-				literals = append(literals, strings.ToLower(value))
++				literals = append(literals, value)
+ 			} else {
+-				literals = append(literals, strings.ToLower(lit.Value))
++				literals = append(literals, lit.Value)
+ 			}
+ 		} else {
+ 			literals = append(literals, "")
+ 		}
+ 	}
+ 	joined := strings.ToLower(strings.Join(args, " "))
+ 	var out []classification
+ 	add := func(kind, evidence string) {
+ 		out = append(out, classification{kind: kind, evidence: []string{evidence}})
+ 	}
+
+-	// Recognize both direct exec.Command calls and thin wrappers whose first
+-	// string argument names the executable. This is lexical argument evidence,
+-	// not proof that the wrapper actually executes the command.
+-	command := ""
++	// Recognize direct exec calls, common thin wrappers, and shell -c commands.
++	// Preserve argument case: iptables uses case-sensitive options (-F flushes,
++	// while -f is a different option and must not be treated as a flush).
+ 	isExec := strings.HasSuffix(lower, "exec.command") || strings.HasSuffix(lower, "exec.commandcontext")
+-	for _, tool := range []string{"iptables", "ip6tables", "ipset", "systemctl"} {
+-		for _, literal := range literals {
+-			if literal == tool || (isExec && strings.Contains(literal, tool)) {
+-				command = tool
+-				break
+-			}
+-		}
+-		if command != "" {
+-			break
+-		}
+-	}
++	command, commandArgs := extractCommand(literals, isExec)
+ 	if command != "" {
+ 		evidence := "call arguments contain executable token " + command
+-		if isExec && len(literals) > 0 && literals[0] != command {
+-			evidence = "exec.Command arguments contain a command or shell string referencing " + command
++		if isExec && len(literals) > 0 && commandName(literals[0]) != command {
++			evidence = "exec.Command arguments contain a shell command invoking " + command
+ 		}
+ 		add("command-execution:"+command, evidence)
+-		if command == "iptables" || command == "ip6tables" || command == "ipset" {
+-			for _, arg := range literals {
+-				if arg == "-f" || arg == "-x" || arg == "-z" || arg == "flush" || arg == "destroy" || arg == "delete" || strings.Contains(arg, "iptables -f") || strings.Contains(arg, "ip6tables -f") || strings.Contains(arg, "ipset destroy") || strings.Contains(arg, "ipset flush") {
+-					add("firewall-destructive-operation", "command arguments contain a destructive firewall operation token")
+-					break
+-				}
+-			}
++		if isDestructiveCommand(command, commandArgs) {
++			add("firewall-destructive-operation", "parsed command arguments contain a destructive firewall operation")
+ 		}
+ 	}
+ 	if strings.Contains(lower, "iptables") {
+ 		add("firewall-iptables", "call expression references iptables")
+@@ -1,16 +1,117 @@
+ 	if strings.Contains(lower, "systemctl") {
+ 		add("systemd-persistence", "call expression references systemctl")
+ 	}
++	if command == "systemctl" {
++		add("systemd-persistence", "command arguments invoke systemctl")
++	}
+ 	if (strings.HasSuffix(lower, "http.get") || strings.HasSuffix(lower, "http.post") || strings.HasSuffix(lower, "client.do")) && hasStringLiteral(call) {
+ 		add("network-list-download", "HTTP request call has a string-literal argument; URL semantics require review")
+ 	}
+-	if strings.Contains(joined, "iptables") || strings.Contains(joined, "ip6tables") || strings.Contains(joined, "ipset") {
+-		if hasAny(joined, `"-f"`, `"-x"`, `"-z"`, `"flush"`, `"destroy"`, `"delete"`) {
+-			add("firewall-destructive-operation", "arguments contain a destructive firewall operation token")
+-		}
+-	}
+ 	return dedupeClassifications(out)
+ }
+
++func extractCommand(literals []string, isExec bool) (string, []string) {
++	values := make([]string, 0, len(literals))
++	for _, value := range literals {
++		if value != "" {
++			values = append(values, value)
++		}
++	}
++	if len(values) == 0 {
++		return "", nil
++	}
++
++	first := commandName(values[0])
++	if isShell(first) {
++		for i := 1; i+1 < len(values); i++ {
++			if values[i] == "-c" || values[i] == "/c" {
++				return parseCommandLine(values[i+1])
++			}
++		}
++		return "", nil
++	}
++
++	// Support common command launchers without attempting general shell
++	// interpretation or claiming that a wrapper necessarily executes its args.
++	if first == "sudo" || first == "env" || first == "nohup" {
++		for i := 1; i < len(values); i++ {
++			name := commandName(values[i])
++			if isTrackedCommand(name) {
++				return name, values[i+1:]
++			}
++		}
++		return "", nil
++	}
++	if isTrackedCommand(first) {
++		return first, values[1:]
++	}
++
++	// Non-exec call sites are treated as thin wrappers only when their first
++	// literal is an executable token or a complete command line.
++	if !isExec {
++		return parseCommandLine(values[0])
++	}
++	return "", nil
++}
++
++func parseCommandLine(value string) (string, []string) {
++	fields := strings.Fields(strings.TrimSpace(value))
++	if len(fields) == 0 {
++		return "", nil
++	}
++	name := commandName(fields[0])
++	if !isTrackedCommand(name) {
++		return "", nil
++	}
++	return name, fields[1:]
++}
++
++func commandName(value string) string {
++	value = strings.TrimSpace(value)
++	value = strings.Trim(value, `"'`)
++	if index := strings.LastIndexAny(value, `/\\`); index >= 0 {
++		value = value[index+1:]
++	}
++	return strings.ToLower(value)
++}
++
++func isShell(name string) bool {
++	switch name {
++	case "sh", "bash", "dash", "ash", "zsh", "ksh":
++		return true
++	default:
++		return false
++	}
++}
++
++func isTrackedCommand(name string) bool {
++	switch name {
++	case "iptables", "ip6tables", "ipset", "systemctl":
++		return true
++	default:
++		return false
++	}
++}
++
++func isDestructiveCommand(command string, args []string) bool {
++	switch command {
++	case "iptables", "ip6tables":
++		for _, arg := range args {
++			switch arg {
++			case "-F", "--flush", "-X", "--delete-chain", "-Z", "--zero", "-D", "--delete":
++				return true
++			}
++		}
++	case "ipset":
++		for _, arg := range args {
++			switch strings.ToLower(arg) {
++			case "destroy", "flush", "del", "restore", "swap":
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ func hasStringLiteral(call *ast.CallExpr) bool {
+ 	for _, arg := range call.Args {
+ 		if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+@@ -1,10 +1,1 @@
+-func hasAny(value string, needles ...string) bool {
+-	for _, needle := range needles {
+-		if strings.Contains(value, needle) {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+ func dedupeClassifications(in []classification) []classification {
+diff --git a/internal/trafficguardast/analyzer_test.go b/internal/trafficguardast/analyzer_test.go
+--- a/internal/trafficguardast/analyzer_test.go
++++ b/internal/trafficguardast/analyzer_test.go
+@@ -1,4 +1,5 @@
+ package trafficguardast
+ import (
++	"strings"
+ 	"testing"
+ )
+@@ -1,4 +1,4 @@
+ func TestAnalyzeRecognizesCommandContextAndShellWrappedFirewallCommand(t *testing.T) {
+ 	source := []byte(`package main
+ import "os/exec"
+ func Apply() { exec.CommandContext(ctx, "bash", "-c", "iptables -F").Run() }
+@@ -1,5 +1,47 @@
+ 	}
+ }
+
++func TestAnalyzePreservesCaseForFirewallOptions(t *testing.T) {
++	source := []byte(`package main
++func Configure() {
++  run("iptables", "-f", "INPUT")
++  run("ip6tables", "-F", "INPUT")
++}
++`)
++	got := Analyze("main.go", source)
++	destructive := 0
++	for _, call := range got.Calls {
++		if call.Kind == "firewall-destructive-operation" {
++			destructive++
++			if !strings.Contains(call.Expression, "ip6tables") {
++				t.Fatalf("lowercase -f was incorrectly treated as destructive: %#v", call)
++			}
++		}
++	}
++	if destructive != 1 {
++		t.Fatalf("expected exactly one destructive operation, got %d: %#v", destructive, got.Calls)
++	}
++}
++
++func TestAnalyzeRecognizesAbsoluteCommandPathsAndSystemctl(t *testing.T) {
++	source := []byte(`package main
++import "os/exec"
++func Configure() {
++  exec.Command("/usr/sbin/ipset", "destroy", "blocked").Run()
++  exec.Command("/bin/systemctl", "enable", "agent.service").Run()
++}
++`)
++	got := Analyze("main.go", source)
++	kinds := map[string]bool{}
++	for _, call := range got.Calls {
++		kinds[call.Kind] = true
++	}
++	for _, want := range []string{"command-execution:ipset", "firewall-destructive-operation", "command-execution:systemctl", "systemd-persistence"} {
++		if !kinds[want] {
++			t.Errorf("missing %q; got %#v", want, got.Calls)
++		}
++	}
++}
++
+ func TestAnalyzeAttributesClosureCallsToClosure(t *testing.T) {
+ 	source := []byte("package p\nfunc Outer(){\n func(){ run(\"iptables\", \"-F\") }()\n}\n")
+ 	got := Analyze("closure.go", source)

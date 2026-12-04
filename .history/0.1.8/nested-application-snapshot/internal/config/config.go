@@ -1,0 +1,125 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	v, err := time.ParseDuration(n.Value)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+type Config struct {
+	Application struct {
+		Name        string `yaml:"name"`
+		Environment string `yaml:"environment"`
+	} `yaml:"application"`
+	HTTP struct {
+		Address         string   `yaml:"address"`
+		ReadTimeout     Duration `yaml:"read_timeout"`
+		WriteTimeout    Duration `yaml:"write_timeout"`
+		ShutdownTimeout Duration `yaml:"shutdown_timeout"`
+	} `yaml:"http"`
+	Database struct {
+		Path string `yaml:"path"`
+	} `yaml:"database"`
+	Redis struct {
+		Address     string `yaml:"address"`
+		PasswordEnv string `yaml:"password_env"`
+		DB          int    `yaml:"db"`
+		Namespace   string `yaml:"namespace"`
+	} `yaml:"redis"`
+	Queue struct {
+		Concurrency int      `yaml:"concurrency"`
+		MaxRetry    int      `yaml:"max_retry"`
+		RetryDelay  Duration `yaml:"retry_delay"`
+	} `yaml:"queue"`
+	GitHub struct {
+		APIURL         string   `yaml:"api_url"`
+		TokenEnv       string   `yaml:"token_env"`
+		RequestTimeout Duration `yaml:"request_timeout"`
+		PerPage        int      `yaml:"per_page"`
+		Repos          []Repo   `yaml:"repos"`
+	} `yaml:"github"`
+	Telegram struct {
+		Enabled        bool     `yaml:"enabled"`
+		TokenEnv       string   `yaml:"token_env"`
+		AllowedUserIDs []int64  `yaml:"allowed_user_ids"`
+		AllowedChatIDs []int64  `yaml:"allowed_chat_ids"`
+		PollTimeout    Duration `yaml:"poll_timeout"`
+	} `yaml:"telegram"`
+	Publisher struct {
+		StagingDir               string `yaml:"staging_dir"`
+		Enabled                  bool   `yaml:"enabled"`
+		ProductionPublishEnabled bool   `yaml:"production_publish_enabled"`
+	} `yaml:"publisher"`
+	Logging struct {
+		Level string `yaml:"level"`
+	} `yaml:"logging"`
+}
+type Repo struct {
+	Owner    string `yaml:"owner"`
+	Name     string `yaml:"name"`
+	Branch   string `yaml:"branch"`
+	Profile  string `yaml:"profile"`
+	Upstream string `yaml:"upstream"`
+}
+
+func Load(path string) (Config, error) {
+	var c Config
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	d := yaml.NewDecoder(strings.NewReader(string(b)))
+	d.KnownFields(true)
+	if err = d.Decode(&c); err != nil {
+		return c, fmt.Errorf("decode config: %w", err)
+	}
+	if err = c.Validate(); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+func (c Config) Validate() error {
+	if c.Application.Name == "" {
+		return errors.New("application.name is required")
+	}
+	if c.HTTP.Address == "" || c.Database.Path == "" || c.Redis.Address == "" {
+		return errors.New("http.address, database.path and redis.address are required")
+	}
+	if c.Queue.Concurrency < 1 || c.Queue.MaxRetry < 0 {
+		return errors.New("invalid queue concurrency or max_retry")
+	}
+	if c.GitHub.PerPage < 1 || c.GitHub.PerPage > 100 {
+		return errors.New("github.per_page must be 1..100")
+	}
+	if c.Publisher.ProductionPublishEnabled {
+		return errors.New("production publishing is intentionally disabled in this build")
+	}
+	seen := map[string]bool{}
+	for _, r := range c.GitHub.Repos {
+		if r.Owner == "" || r.Name == "" || r.Branch == "" {
+			return errors.New("each github repo requires owner, name and branch")
+		}
+		k := strings.ToLower(r.Owner + "/" + r.Name)
+		if seen[k] {
+			return fmt.Errorf("duplicate repository: %s", k)
+		}
+		seen[k] = true
+	}
+	return nil
+}
+func Env(name string) string { return strings.TrimSpace(os.Getenv(name)) }

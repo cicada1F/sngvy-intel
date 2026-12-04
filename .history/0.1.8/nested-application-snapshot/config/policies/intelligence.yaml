@@ -1,0 +1,36 @@
+version: 1
+classification:
+  default_confidence: 0.50
+  independent_source_bonus: 0.05
+  max_confidence: 0.99
+  stale_after: 720h
+  require_provenance: true
+  auto_ban: false
+  geographic_ranges_are_malicious: false
+  dht_bootstrap_is_malicious: false
+indicator_types:
+  - ipv4
+  - ipv6
+  - cidr
+  - domain
+  - url
+  - md5
+  - sha1
+  - sha256
+  - sha512
+directions:
+  allowed: [inbound, outbound, unknown]
+  infer_only_from_explicit_source_semantics: true
+sources:
+  AntiScanner:
+    classification: candidate
+    auto_ban: false
+  RussianSubnetsHandbook:
+    classification: geographic_reference
+    auto_ban: false
+  SpamhausBlocker:
+    direction: outbound
+    classification: destination_intelligence
+  BitBlockerInstaller:
+    dht_bootstrap_default: infrastructure
+    auto_ban: false

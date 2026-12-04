@@ -127,3 +127,35 @@ func TestAnalyzeAttributesClosureCallsToClosure(t *testing.T) {
 		t.Fatalf("closure call was not attributed to closure: %#v", got.Calls)
 	}
 }
+
+func TestAnalyzeDoesNotTreatProseOrLookalikeNamesAsCommandExecution(t *testing.T) {
+	source := []byte(`package main
+import "os/exec"
+func Safe() {
+  exec.Command("echo", "iptables is disabled")
+  exec.Command("iptables-backup", "-F")
+  run("documentation mentions iptables but does not execute it")
+}
+`)
+	got := Analyze("safe.go", source)
+	for _, call := range got.Calls {
+		if call.Kind == "command-execution:iptables" || call.Kind == "firewall-destructive-operation" {
+			t.Fatalf("false-positive command classification: %#v", call)
+		}
+	}
+}
+
+func TestAnalyzeRecognizesEnvWrappedExecutable(t *testing.T) {
+	source := []byte(`package main
+import "os/exec"
+func Flush() { exec.Command("env", "iptables", "-F", "INPUT").Run() }
+`)
+	got := Analyze("env.go", source)
+	kinds := map[string]bool{}
+	for _, call := range got.Calls {
+		kinds[call.Kind] = true
+	}
+	if !kinds["command-execution:iptables"] || !kinds["firewall-destructive-operation"] {
+		t.Fatalf("expected env-wrapped destructive command, got %#v", got.Calls)
+	}
+}

@@ -2,8 +2,11 @@ package analysis
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -130,7 +133,11 @@ ORDER BY path`, p.uid, p.ucommit, p.fid, p.fcommit)
 				return results, err
 			}
 			res.Facts += len(upFacts) + len(forkFacts)
-			persisted, deltas, err := persistASTPair(ctx, db, p, f, upResult, forkResult, upPresent, forkPresent, upFacts, forkFacts)
+			// A parser-reported partial file may contain an incomplete AST. Keep its
+			// diagnostics and extracted facts, but never turn missing partial facts
+			// into confirmed upstream/fork deltas.
+			compareComplete := (!upPresent || len(upResult.Diagnostics) == 0) && (!forkPresent || len(forkResult.Diagnostics) == 0)
+			persisted, deltas, err := persistASTPair(ctx, db, p, f, upResult, forkResult, upPresent, forkPresent, upFacts, forkFacts, compareComplete)
 			if err != nil {
 				return results, fmt.Errorf("persist AST facts for %s: %w", f.path, err)
 			}
@@ -150,25 +157,41 @@ func readASTBlob(ctx context.Context, db *sql.DB, sha string) ([]byte, bool, err
 	if sha == "" {
 		return nil, false, nil
 	}
-	var content, encoding string
-	if err := db.QueryRowContext(ctx, `SELECT content,content_encoding FROM content_blobs WHERE git_blob_sha=?`, sha).Scan(&content, &encoding); err != nil {
+	var content, encoding, expectedSHA256 string
+	var expectedSize int64
+	if err := db.QueryRowContext(ctx, `SELECT content,content_encoding,content_sha256,size FROM content_blobs WHERE git_blob_sha=?`, sha).Scan(&content, &encoding, &expectedSHA256, &expectedSize); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, fmt.Errorf("referenced immutable blob is missing from content_blobs")
 		}
 		return nil, false, err
 	}
+	var body []byte
 	switch encoding {
 	case "", "utf-8":
-		return []byte(content), true, nil
+		body = []byte(content)
 	case "base64":
 		b, err := base64.StdEncoding.DecodeString(strings.NewReplacer("\n", "", "\r", "").Replace(content))
 		if err != nil {
 			return nil, false, fmt.Errorf("decode base64 content: %w", err)
 		}
-		return b, true, nil
+		body = b
 	default:
 		return nil, false, fmt.Errorf("unsupported blob encoding %q", encoding)
 	}
+	gitHash := sha1.New()
+	_, _ = fmt.Fprintf(gitHash, "blob %d\x00", len(body))
+	_, _ = gitHash.Write(body)
+	if !strings.EqualFold(hex.EncodeToString(gitHash.Sum(nil)), sha) {
+		return nil, false, fmt.Errorf("immutable Git blob SHA-1 mismatch for %s", sha)
+	}
+	if int64(len(body)) != expectedSize {
+		return nil, false, fmt.Errorf("stored size mismatch for Git blob %s: expected %d, got %d", sha, expectedSize, len(body))
+	}
+	digest := sha256.Sum256(body)
+	if expectedSHA256 == "" || !strings.EqualFold(hex.EncodeToString(digest[:]), expectedSHA256) {
+		return nil, false, fmt.Errorf("stored SHA-256 integrity check failed for Git blob %s", sha)
+	}
+	return body, true, nil
 }
 
 func collectASTFacts(result trafficguardast.Result) ([]astFact, error) {
@@ -211,7 +234,7 @@ func persistASTPair(ctx context.Context, db *sql.DB, p struct {
 	upstream, fork   string
 	uid, fid         int64
 	ucommit, fcommit string
-}, f struct{ path, upstreamSHA, forkSHA string }, up, fork trafficguardast.Result, upPresent, forkPresent bool, upFacts, forkFacts []astFact) (int64, int, error) {
+}, f struct{ path, upstreamSHA, forkSHA string }, up, fork trafficguardast.Result, upPresent, forkPresent bool, upFacts, forkFacts []astFact, compareComplete bool) (int64, int, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -261,30 +284,32 @@ func persistASTPair(ctx context.Context, db *sql.DB, p struct {
 	}
 	sort.Strings(ordered)
 	var deltaCount int
-	for _, key := range ordered {
-		u, uok := left[key]
-		v, vok := right[key]
-		delta := "shared"
-		if !uok {
-			delta = "added_in_fork"
-		} else if !vok {
-			delta = "missing_in_fork"
+	if compareComplete {
+		for _, key := range ordered {
+			u, uok := left[key]
+			v, vok := right[key]
+			delta := "shared"
+			if !uok {
+				delta = "added_in_fork"
+			} else if !vok {
+				delta = "missing_in_fork"
+			}
+			kind, identity, _ := strings.Cut(key, "\x00")
+			var uDetails, fDetails string
+			if uok {
+				uDetails = u.details
+			}
+			if vok {
+				fDetails = v.details
+			}
+			res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO traffic_guard_ast_deltas(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,fact_kind,identity,delta,upstream_present,fork_present,upstream_parse_complete,fork_parse_complete,upstream_details_json,fork_details_json,analyzer_version,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.uid, p.ucommit, p.fid, p.fcommit, f.path, kind, identity, delta, boolInt(uok), boolInt(vok), boolInt(upPresent && len(up.Diagnostics) == 0), boolInt(forkPresent && len(fork.Diagnostics) == 0), uDetails, fDetails, trafficguardast.AnalyzerVersion, now)
+			if err != nil {
+				return 0, 0, err
+			}
+			n, _ := res.RowsAffected()
+			persisted += n
+			deltaCount++
 		}
-		kind, identity, _ := strings.Cut(key, "\x00")
-		var uDetails, fDetails string
-		if uok {
-			uDetails = u.details
-		}
-		if vok {
-			fDetails = v.details
-		}
-		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO traffic_guard_ast_deltas(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,fact_kind,identity,delta,upstream_present,fork_present,upstream_parse_complete,fork_parse_complete,upstream_details_json,fork_details_json,analyzer_version,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.uid, p.ucommit, p.fid, p.fcommit, f.path, kind, identity, delta, boolInt(uok), boolInt(vok), boolInt(upPresent && len(up.Diagnostics) == 0), boolInt(forkPresent && len(fork.Diagnostics) == 0), uDetails, fDetails, trafficguardast.AnalyzerVersion, now)
-		if err != nil {
-			return 0, 0, err
-		}
-		n, _ := res.RowsAffected()
-		persisted += n
-		deltaCount++
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err

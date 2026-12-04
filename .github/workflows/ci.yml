@@ -20,11 +20,7 @@ jobs:
           cache: true
       - name: Download modules
         run: go mod download
-      - name: Check formatting
-        run: test -z "$(find cmd internal -type f -name '*.go' -print0 | xargs -0 -r gofmt -l)"
-      - name: Test
-        run: go test ./...
-      - name: Vet
-        run: go vet ./...
+      - name: Format, test and vet
+        run: ./scripts/check.sh
       - name: Build Docker image
         run: docker build --pull -t sngvy-intel:ci .

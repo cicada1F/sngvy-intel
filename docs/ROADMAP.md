@@ -1,21 +1,22 @@
 # Implementation status and roadmap
 
-This archive is an early development prototype. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
+This archive is a partially verified 0.1.9 development release. It is not production-ready. Do not treat every route or feature in the design specifications as implemented. The detailed contracts in `docs/specs/` define the target system; this status file records known gaps.
 
-## Present in 0.1.6-dev source
+## Present in 0.1.9 source
 
 - Go binary with API, GitHub worker, analysis-worker, dispatcher, scheduler and Telegram process modes.
 - SQLite schema for repositories, commits, file snapshots, indicators, provenance, jobs, job events, idempotency keys, outbox and audit.
 - Redis/Asynq client and GitHub sync task. API, CLI sync-all and Telegram sync now accept jobs through SQLite transactional outbox; dispatcher leases and publishes with the same durable job ID; expired leases can be reclaimed.
 - Configured list of 13 repositories, including separate dotX12 upstream and sngvy fork entries.
-- GitHub metadata, commit and tree retrieval; recursive tree truncation triggers a bounded non-recursive subtree walk. Transactional latest-commit snapshots plus per-commit immutable file observations and deletion tombstones. Git blobs are stored content-addressably by Git blob SHA and reused across commits. The Asynq worker uses the shared `githubsync` engine and authoritative manifest include/exclude policies.
+- GitHub metadata, commit and tree retrieval; recursive tree truncation triggers a bounded non-recursive subtree walk. Transactional latest-commit snapshots plus per-commit immutable file observations and deletion tombstones. Git blobs are stored content-addressably by Git blob SHA and reused across commits. Current-head and historical downloads are verified against Git object SHA-1; historical cache reads also verify size and SHA-256. Current-head network downloads happen before the SQLite write transaction. The Asynq worker uses the shared `githubsync` engine and authoritative strict-decoded manifest include/exclude policies.
 - Commit-pinned path-level upstream/fork comparison is implemented for configured relations. `repository_comparisons` stores `identical`, `modified`, `fork_only` and `upstream_only` paths separately for each upstream/fork commit pair. This is source divergence metadata, not IOC classification.
 - Initial typed IOC extraction for IPv4/IPv6/CIDR/domain/URL/hash types.
 - Manifest source semantics and output types are now loaded rather than discarded.
 - Dedicated analysis queue and `analysis-worker` process consume durable analysis jobs handed off by the GitHub sync worker. Stage handoff is persisted through SQLite outbox and an idempotency key tied to repository head, profile, analyzer version and source-policy digest. Analysis runs, indicators, immutable source-specific observations and provenance remain transactional. Spamhaus direction is kept outbound; AntiScanner remains candidate-only; Russian subnet ranges remain geographic references; BitTorrent/DHT references are not treated as malicious.
 - Minimal Telegram command handlers and staging file writer.
+- TrafficGuard Go AST analysis is integrated into the analysis worker. Version 0.1.9 verifies pinned Git blob bytes, retains partial-parse diagnostics without asserting deltas from incomplete ASTs, and uses conservative executable-token recognition.
 
-## Known gaps — not yet complete
+## Known gaps — not yet complete in 0.1.9
 
 - Outbox has retry scheduling and atomic terminal dead-lettering after 12 dispatcher delivery attempts. Worker failures are recorded as retry_wait and the final Asynq attempt is recorded as dead_letter. Dispatcher crash windows, multi-process contention, Redis failure recovery and duplicate delivery semantics still require full integration/fault-injection tests. API readiness checks SQLite only; queue delivery health must be monitored separately.
 - GitHub sync and analysis have separate Asynq queues and Compose worker services. Separate workers/handlers for CrowdSec, integrations, maintenance and notifications are not complete.
@@ -23,10 +24,10 @@ This archive is an early development prototype. Do not treat every route or feat
 - GitHub ingestion paginates commit metadata and materializes selected file observations for each newly discovered commit, oldest-first, including deletion tombstones. Unique Git blobs are stored once in `content_blobs`; per-commit path state is stored in `file_observations`, with `commit_ingestions` markers making restart/backfill idempotent. A one-time backfill is triggered for databases upgraded from 0.1.1-dev. Large blobs use the Git Blob API up to its 100 MiB object ceiling; non-UTF-8 bytes are stored losslessly as base64 with explicit encoding and raw-content SHA-256. Recursive tree truncation uses non-recursive subtree fallback with bounded depth/entry count; non-recursive API truncation still fails closed. Manifest semantic fields (`semantics` and `outputs`) are loaded and used by the initial analysis pipeline; the RussianSubnetsHandbook output declarations now gate IPv4/IPv6 staging generation.
 - Analysis is an initial generic text extractor, not a complete set of repository-specific analyzers. It now runs as a separate durable queue stage; deterministic profile-specific findings and most domain-specific parsers remain open. Binary payloads are skipped unless their bytes are valid UTF-8. RussianSubnetsHandbook now has a dedicated CIDR path, but it does not yet parse every upstream data format or infer geography/country metadata.
 - IOC extraction and source semantics are now persisted with per-file/per-commit provenance, but validation/reputation enrichment, relationships, freshness decay, line-level evidence and stronger URL/domain canonicalization remain open. Confidence values are conservative source-role defaults, not measured threat probabilities.
-- Upstream/fork comparison currently classifies path-level content equality/divergence only; semantic code analysis, merge-base-aware patch attribution and line-level diffs remain open.
+- Upstream/fork comparison includes path-level content equality/divergence and a Go AST structural layer for TrafficGuard. Type-resolved semantics, control/data-flow, merge-base-aware patch attribution and line-level diffs remain open.
 - CrowdSec Hub full-catalogue sync/dependency validation and per-node installed asset inventory are not complete.
 - CrowdSec LAPI read/control, exact decision preview and multi-admin approvals are not complete in source.
-- Telegram inline navigation, production-grade RBAC, callback token store/replay defense, notifications and broad operational controls are not complete.
+- Telegram navigation is minimal; production-grade role-based permissions, durable update deduplication, notifications and broad operational controls are not complete. One-use callback tokens are stored in Redis with a short TTL and consumed via GETDEL, but that is not a full RBAC system.
 - Maltrail/RemnaAdmin connectors, Prometheus metrics, robust backup/restore and acceptance/fault-injection suites are not complete.
 - Compose now has separate GitHub sync and analysis workers; CrowdSec/integration/maintenance/notification workers, Prometheus and exporter remain unimplemented.
 
@@ -148,3 +149,25 @@ Implemented:
 Known boundary:
 - This first pass is lexical and path-scoped, not AST/control-flow/data-flow analysis. It can miss aliases/wrappers and can match dead code or configuration examples. It does not prove runtime behavior, identify vulnerabilities or rate code as malicious. The next step is language-aware Go AST extraction and tests that connect feature evidence to call sites/configuration.
 - No live clone/build/runtime test of the two GitHub repositories is performed by this local archive builder.
+
+
+## Iteration 0.1.9 — ingestion and AST integrity hardening
+
+Implemented in this archive:
+- GitHub current-head file downloads are fetched and verified before the SQLite
+  write transaction; database locks are not held across GitHub network calls.
+- Git object SHA-1 is recomputed for current-head and historical blob downloads.
+  Cached historical blobs are checked for Git SHA-1, raw byte size, and SHA-256.
+- Repository manifest YAML is decoded with `KnownFields(true)` and validates
+  single-document input, identifier shape, upstream references, glob syntax, and
+  output uniqueness.
+- AST reads verify Git object SHA-1, raw size, and SHA-256. Incomplete parses preserve
+  diagnostics and partial facts but do not create confirmed comparison deltas.
+- TrafficGuard AST analyzer version advanced to `trafficguard-go-ast-v2`;
+  command execution recognition is more conservative and regression-tested.
+- The old 0.1.8 payload, apply scripts, and duplicate application tree are
+  retained under `.history/0.1.8/` and excluded from the active build tree.
+
+Verification remains partial: the current environment cannot download Go 1.27.4
+or uncached dependencies and has no Docker CLI. See `TEST-REPORT.md` for exact
+passed and blocked checks.

@@ -10,7 +10,7 @@
 
 ## First synchronization
 
-The manifest is inserted into SQLite by every process on startup. Run `docker compose run --rm api sync-all` to enqueue all 13 repositories. The GitHub worker persists latest commit metadata and immutable selected-file observations, then accepts a durable analysis job through SQLite outbox. The analysis worker processes pending commits and writes repository-specific staging artifacts.
+The manifest is inserted into SQLite by every process on startup. Run `docker compose run --rm api sync-all` to enqueue all 13 repositories. The GitHub worker persists commit metadata and immutable selected-file observations, verifies Git blob object IDs, then accepts a durable analysis job through SQLite outbox. The analysis worker processes pending commits and writes repository-specific staging artifacts.
 
 ## Backups
 
@@ -18,7 +18,7 @@ Use `scripts/backup.sh` against a quiescent local copy or a mounted database pat
 
 ## Recovery
 
-- Redis unavailable: API readiness returns 503; restart Redis and then API/worker/scheduler.
+- Redis unavailable: SQLite-backed API readiness may still return ready because job acceptance is durable in SQLite. The dispatcher will retry outbox delivery; restore Redis and monitor outbox age/backlog.
 - GitHub worker unavailable: queued `github` tasks remain in Redis while AOF persistence is enabled; restart the GitHub worker.
 - Analysis worker unavailable: queued `analysis` tasks remain in Redis while AOF persistence is enabled; restart `analysis-worker`. The sync stage may already be marked successful because the analysis handoff is durable in SQLite outbox.
 - Analysis job dead-lettered: inspect the durable job/outbox rows; operator DLQ replay is not yet implemented.
@@ -36,6 +36,15 @@ Workers acquire a SQLite execution lease before running a task. A duplicate Asyn
 The lease mechanism is a duplicate-execution guard, not a substitute for idempotent handlers. External side effects must still use stable idempotency keys and transactional writes.
 
 
-### Separate pipeline stages (0.1.6-dev)
+### Separate pipeline stages
 
 The GitHub sync and analysis workers are independent Compose services. Sync completion means the GitHub snapshot was stored and a durable analysis job was accepted; it does not mean analysis has completed. Monitor the analysis queue and the corresponding SQLite job state separately. The analysis stage has its own execution lease, heartbeat and retry policy.
+
+
+### 0.1.9 verification notes
+
+Run `./scripts/check.sh` with the Go version declared by `go.mod` (1.27.4). It
+checks formatting without modifying files, then runs the full test suite and
+`go vet`. Before building or deploying, also run `docker compose config --quiet`
+and `docker compose build`. A local compatibility test under an older Go version
+is not a substitute for this release gate.

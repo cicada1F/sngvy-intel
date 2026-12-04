@@ -2,8 +2,10 @@ package analysis
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"testing"
 
 	"git.cherryon.art/cherrygit/sngvy-intel/internal/store"
@@ -64,16 +66,24 @@ INSERT INTO repositories(id,owner,name,branch,profile) VALUES
 	}
 	upstream := []byte("package main\nfunc Start(){ run(\"iptables\", \"-A\", \"INPUT\") }\n")
 	fork := []byte("package main\nfunc Start(){ run(\"iptables\", \"-A\", \"INPUT\") }\nfunc Extra(){ run(\"ipset\", \"destroy\") }\n")
-	insertBlob := func(sha string, body []byte) {
+	gitBlobSHA := func(body []byte) string {
+		h := sha1.New()
+		_, _ = fmt.Fprintf(h, "blob %d\x00", len(body))
+		_, _ = h.Write(body)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	insertBlob := func(body []byte) string {
 		t.Helper()
 		digest := sha256.Sum256(body)
+		sha := gitBlobSHA(body)
 		if _, err := s.DB.ExecContext(ctx, `INSERT INTO content_blobs(git_blob_sha,content,content_encoding,content_sha256,size,created_at) VALUES(?,?,'utf-8',?,?, '2026-12-03T00:00:00Z')`, sha, string(body), hex.EncodeToString(digest[:]), len(body)); err != nil {
 			t.Fatal(err)
 		}
+		return sha
 	}
-	insertBlob("up-blob", upstream)
-	insertBlob("fork-blob", fork)
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO repository_comparisons(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,status,upstream_blob_sha,fork_blob_sha,compared_at) VALUES(1,'up-commit',2,'fork-commit','cmd/main.go','modified','up-blob','fork-blob','2026-12-03T00:00:00Z')`); err != nil {
+	upSHA := insertBlob(upstream)
+	forkSHA := insertBlob(fork)
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO repository_comparisons(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,status,upstream_blob_sha,fork_blob_sha,compared_at) VALUES(1,'up-commit',2,'fork-commit','cmd/main.go','modified',?,?,'2026-12-03T00:00:00Z')`, upSHA, forkSHA); err != nil {
 		t.Fatal(err)
 	}
 	results, err := AnalyzeTrafficGuardASTComparison(ctx, s.DB)
@@ -118,5 +128,74 @@ INSERT INTO repositories(id,owner,name,branch,profile) VALUES
 	}
 	if filesAfter != files || factsAfter != facts || deltasAfter != deltas {
 		t.Fatalf("re-run was not idempotent: before=%d/%d/%d after=%d/%d/%d", files, facts, deltas, filesAfter, factsAfter, deltasAfter)
+	}
+}
+
+func TestAnalyzeTrafficGuardASTDoesNotEmitDeltasForPartialParse(t *testing.T) {
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if _, err := s.DB.ExecContext(ctx, `
+INSERT INTO repositories(id,owner,name,branch,profile) VALUES
+ (1,'dotX12','traffic-guard','main','source'),
+ (2,'sngvy','traffic-guard','main','source');`); err != nil {
+		t.Fatal(err)
+	}
+	gitBlobSHA := func(body []byte) string {
+		h := sha1.New()
+		_, _ = fmt.Fprintf(h, "blob %d\x00", len(body))
+		_, _ = h.Write(body)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	insertBlob := func(body []byte) string {
+		t.Helper()
+		digest := sha256.Sum256(body)
+		sha := gitBlobSHA(body)
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO content_blobs(git_blob_sha,content,content_encoding,content_sha256,size,created_at) VALUES(?,?,'utf-8',?,?, '2026-12-03T00:00:00Z')`, sha, string(body), hex.EncodeToString(digest[:]), len(body)); err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	upSHA := insertBlob([]byte("package p\nfunc Present() {}\n"))
+	forkSHA := insertBlob([]byte("package p\nfunc Broken( {\n"))
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO repository_comparisons(upstream_repository_id,upstream_commit_sha,fork_repository_id,fork_commit_sha,path,status,upstream_blob_sha,fork_blob_sha,compared_at) VALUES(1,'up',2,'fork','main.go','modified',?,?,'2026-12-03T00:00:00Z')`, upSHA, forkSHA); err != nil {
+		t.Fatal(err)
+	}
+	results, err := AnalyzeTrafficGuardASTComparison(ctx, s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].PartialFiles != 1 {
+		t.Fatalf("expected one partial parse, got %#v", results)
+	}
+	var deltas int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_guard_ast_deltas`).Scan(&deltas); err != nil {
+		t.Fatal(err)
+	}
+	if deltas != 0 {
+		t.Fatalf("partial AST must not create confirmed deltas; got %d", deltas)
+	}
+}
+
+func TestReadASTBlobRejectsTamperedStoredContent(t *testing.T) {
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	body := []byte("package p\nfunc Safe() {}\n")
+	gitHash := sha1.New()
+	_, _ = fmt.Fprintf(gitHash, "blob %d\x00", len(body))
+	_, _ = gitHash.Write(body)
+	gitSHA := hex.EncodeToString(gitHash.Sum(nil))
+	digest := sha256.Sum256(body)
+	if _, err := s.DB.Exec(`INSERT INTO content_blobs(git_blob_sha,content,content_encoding,content_sha256,size,created_at) VALUES(?,?,'utf-8',?,?, '2026-12-03T00:00:00Z')`, gitSHA, "package p\nfunc Tampered() {}\n", hex.EncodeToString(digest[:]), len(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readASTBlob(context.Background(), s.DB, gitSHA); err == nil {
+		t.Fatal("tampered stored content must fail Git object verification")
 	}
 }

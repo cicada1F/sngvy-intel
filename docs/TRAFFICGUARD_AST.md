@@ -1,4 +1,4 @@
-# TrafficGuard Go AST analysis (0.1.8-dev)
+# TrafficGuard Go AST analysis (0.1.9)
 
 The AST stage is an additional static-analysis layer. It does not replace the
 existing lexical capability comparison and does not produce a maliciousness,
@@ -16,7 +16,8 @@ vulnerability, or enforcement verdict.
    and path-local deltas are persisted in SQLite migration 10. Calls inside
    function literals are attributed to stable line-scoped closure identities.
 5. A syntax error is persisted as an incomplete parse. Partial facts remain
-   available for investigation, but the row is never marked parse-complete.
+   available for investigation, but the row is never marked parse-complete and
+   incomplete files do not produce confirmed comparison deltas.
 
 ## Tables
 
@@ -26,14 +27,14 @@ vulnerability, or enforcement verdict.
   both parse-completeness flags and source-side JSON evidence.
 
 All uniqueness keys include both repository IDs, both commit SHAs, path, side
-where applicable, fact identity, and analyzer version. Re-running the same
-pinned comparison is idempotent. A new analyzer version creates new observations
+where applicable, fact identity, and analyzer version (`trafficguard-go-ast-v2`).
+Re-running the same pinned comparison is idempotent. A new analyzer version creates new observations
 instead of rewriting previous results.
 
 ## Limitations
 
 This is syntax-tree evidence, not type checking, control-flow analysis,
 interprocedural dataflow, complete reachability, runtime testing, or a security
-verdict. The lexical classifier still uses string-literal heuristics. Findings
-must not be translated directly into CrowdSec rules, firewall changes, bans, or
+verdict. The command classifier uses conservative string-literal and executable-token
+heuristics; it is not a shell interpreter. Findings must not be translated directly into CrowdSec rules, firewall changes, bans, or
 Remnawave account actions. CrowdSec output remains staging-only.

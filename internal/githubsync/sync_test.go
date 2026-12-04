@@ -152,3 +152,17 @@ func TestCompareFileStatesClassifiesForkContributionWithoutIOCJudgement(t *testi
 		t.Fatalf("comparison output is not deterministic: %#v", got)
 	}
 }
+
+func TestGitBlobSHAUsesGitObjectFraming(t *testing.T) {
+	got := gitBlobSHA([]byte("hello\n"))
+	want := "ce013625030ba8dba906f756967f9e9ca394464a"
+	if got != want {
+		t.Fatalf("gitBlobSHA()=%s, want %s", got, want)
+	}
+	if err := verifyGitBlob(want, []byte("hello\n")); err != nil {
+		t.Fatalf("valid Git blob rejected: %v", err)
+	}
+	if err := verifyGitBlob(want, []byte("tampered\n")); err == nil {
+		t.Fatal("tampered Git blob must fail verification")
+	}
+}

@@ -1,28 +1,57 @@
-# sngvy-intel 0.1.8-dev integration candidate — test report
+# sngvy-intel 0.1.9 — verification report
 
-Run date: 2026-12-03 (UTC)
+## Environment
 
-## Passed in this runtime
+- Project target: Go 1.27.4 (declared in `go.mod`).
+- Available local compiler: Go 1.23.2.
+- Outbound DNS/network: unavailable; Go toolchain and uncached module downloads
+  fail against `proxy.golang.org`.
+- Docker CLI: unavailable in this runtime.
 
-- `go test ./...` for standalone `internal/trafficguardast` using Go 1.23.2.
-- `go vet ./...` for standalone `internal/trafficguardast` using Go 1.23.2.
-- `gofmt` check for all Go files in the integration payload.
-- `go test` of the isolated AST-analysis fact collection package using a temporary Store compile stub. The SQLite-backed integration test was excluded because the SQLite Go driver is not cached in this environment.
-- `go vet` of isolated AST parser, analysis, and migration packages using the temporary Store compile stub.
-- Migration 10 table DDL executed with Python SQLite; all three expected tables were created.
-- `bash -n apply-integration.sh`.
-- Apply script executed successfully against disposable mock repositories representing both the original overlay README and the README currently committed to GitHub. It restored the nested module path/dependencies, upgraded the Go directive, replaced both Docker base images, wired the worker and migration, and installed the CI workflow.
-- ZIP integrity and SHA256 verification.
+## Checks completed
 
-## Not run here
+- ZIP input integrity checked before extraction.
+- `gofmt` run across all active Go source and test files.
+- `go test` passed for `internal/trafficguardast`, `internal/githubsync`,
+  `internal/github`, and `internal/analyzers/networkranges` using the locally
+  available Go 1.23.2 compiler with a temporary local-only `go` directive
+  downgrade. The committed `go.mod` remains at Go 1.27.4.
+- `go vet` passed for the same four packages under that compatibility run.
+- `go build` passed for `internal/analysis`, `internal/githubsync`, and
+  `internal/trafficguardast` under the same local-only Go 1.23.2 compatibility
+  run.
+- The Git blob SHA regression test passed, including rejection of modified
+  content; AST command-classifier regression tests also passed.
+- `internal/config`, `internal/analysis`, and `internal/store` test packages
+  compiled with `-run '^$'` using temporary local compile stubs for unavailable
+  YAML/SQLite modules. No tests were executed in this stubbed run. `go vet`
+  also passed for those packages with the same stubs.
+- Migration 10 DDL executed successfully in Python SQLite and created all three
+  AST tables.
+- PyYAML 6.0.3 parsed `config/config.yaml`, the repository manifest,
+  `docker-compose.yml`, and the GitHub Actions workflow successfully.
+- `sh -n` passed for the active shell scripts.
+- `gofmt -l` reported no unformatted active Go files after the changes.
 
-- Full application `go test ./...` and `go vet ./...` under Go 1.27.4.
-- Full Go integration test using `modernc.org/sqlite`.
-- Docker image build.
-- GitHub Actions run.
+## Checks not completed
 
-Reasons: this runtime has Go 1.23.2, the project dependencies are not cached, outbound network/DNS is unavailable, and Docker is not installed. Go 1.27.4 is an official release, but its toolchain archive could not be downloaded in this runtime.
+- Full `go test ./...` and `go vet ./...` under Go 1.27.4.
+- Dependency-backed tests for `internal/config`, `internal/store`, worker,
+  dispatcher, API, and Telegram packages; required modules were not cached.
+- SQLite-backed AST integration tests using `modernc.org/sqlite`.
+- Full GitHub API integration and history sync against live repositories.
+- Docker Compose validation and Docker image build.
+- GitHub Actions CI run.
 
-## Remote GitHub status
+These are environment limitations, not successful checks. The release is a
+locally modified and partially verified source archive; the full release gate
+must run in an environment with Go 1.27.4, module-proxy access, and Docker.
 
-The repository currently has no `.github/workflows/ci.yml` on `main`. The integration kit adds one, which will automatically run on pushes to `main` and `integrate/**`, and on pull requests. Creating the branch was attempted twice; GitHub returned HTTP 403 `Resource not accessible by integration`. No remote branch, commit, PR, or change to `main` was created.
+## Safety boundaries retained
+
+- Only repositories explicitly listed in `config/repositories/manifest.yaml`
+  are eligible for synchronization.
+- `dotX12/traffic-guard` and `sngvy/traffic-guard` remain separate histories.
+- CrowdSec outputs remain staging-only.
+- No automatic IP bans, firewall changes, production publishing, or Remnawave
+  user/account actions are included.
